@@ -125,10 +125,11 @@ try {
   await linus.keyboard.press('Enter')
   await wait(1500)
   await shot(linus, 'home-dm-desktop')
-  await ada.click('button[aria-label="Switch space"]')
+  await ada.click('.space-title-button')
   await wait(400)
   await shot(ada, 'switcher-desktop')
-  await ada.click('.menu.switcher .menu-item:has-text("Home")')
+  await ada.keyboard.press('Escape')
+  await ada.click('.space-bar-item.home')
   await wait(1200)
   await shot(ada, 'home-desktop')
 

@@ -17,6 +17,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-07-4',
+    title: 'Richer messages, and a Claude that does more',
+    items: [
+      'Messages take headings, links with their own words, and bold inside italic. Channel topics and statuses take bold, italic and links too.',
+      'On a computer, the menu under the space name keeps to that space. Switch or add a space from the bar on the left.',
+      'Claude can now send and open files, write notes, ask polls, read threads and pin messages.',
+    ],
+  },
+  {
     id: '2026-12-07-3',
     title: 'A cozier Nook, and Claude in your spaces',
     items: [

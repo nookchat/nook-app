@@ -69,8 +69,7 @@ try {
   await ana.keyboard.type(SAID)
   await ana.keyboard.press('Enter')
   await wait(1500)
-  await ana.click('button[aria-label="Switch space"]')
-  await ana.click('.menu.switcher .menu-item:has-text("Home")')
+  await ana.click('.space-bar-item.home')
   const her = await whoIs(ana)
 
   const first = await makeLink(ana)

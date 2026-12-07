@@ -38,8 +38,7 @@ const texts = (page) =>
   page.$$eval('.chat-text', (els) => els.map((e) => e.textContent.trim()))
 
 async function switchTo(page, label) {
-  await page.click('button[aria-label="Switch space"]')
-  await page.click(`.menu.switcher .menu-item:has-text("${label}")`)
+  await page.click(label === 'Home' ? '.space-bar-item.home' : `.space-bar-item[title="${label}"]`)
 }
 
 try {

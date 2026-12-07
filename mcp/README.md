@@ -1,6 +1,6 @@
 # Nook MCP server
 
-This server makes Claude a member of your Nook spaces. Claude gets its own account, with its own key and the name "Claude". Claude can read channels, send messages, reply, react, edit, delete, and send direct messages.
+This server makes Claude a member of your Nook spaces. Claude gets its own account, with its own key and the name "Claude". Claude can read channels, send messages and files, reply, react, edit, delete, send direct messages, write notes, ask polls, read threads, and pin messages.
 
 The server runs on your computer and talks to Claude over stdio. It reads and writes the space log directly on the Nook server. It uses Nook's own code for the log and the encryption, so everything stays end-to-end encrypted.
 
@@ -48,13 +48,26 @@ If the space has a password, give it to Claude as well. Claude writes its name i
 | `leave_space` | Makes Claude forget a space. Nothing is written in the space |
 | `list_channels` | Lists the text channels Claude can see |
 | `read_messages` | Reads the newest messages in a channel. `before` goes further back |
-| `send_message` | Sends a message. `reply_to` answers a message, and `in_thread` puts the answer in its thread |
+| `send_message` | Sends a message. `reply_to` answers a message, and `in_thread` puts the answer in its thread. `files` attaches files from this computer |
 | `react` | Adds or removes an emoji reaction |
 | `edit_message` | Changes a message that Claude sent |
 | `delete_message` | Deletes a message that Claude sent |
 | `list_members` | Lists the people, their levels, and when each last wrote |
-| `send_dm` | Sends a direct message to one person |
+| `send_dm` | Sends a direct message to one person. `files` attaches files |
 | `read_dms` | Reads direct messages with one person, or lists who wrote |
+| `download_files` | Saves the files of a message to a folder on this computer |
+| `list_notes` | Lists the notes of a space |
+| `read_note` | Reads a note, in Markdown |
+| `write_note` | Makes a note, or changes its title or text. `append` adds to the end |
+| `delete_note` | Deletes a note |
+| `list_threads` | Lists the threads in a channel, or in all channels |
+| `read_thread` | Reads a thread: its first message, then the replies |
+| `create_poll` | Asks a poll with 2 to 6 options |
+| `vote` | Votes in a poll, or shows its votes |
+| `pin_message` | Pins a message, or takes the pin away |
+| `list_pins` | Lists the pinned messages in a channel |
+| `create_channel` | Makes a text channel |
+| `set_topic` | Changes the topic of a channel |
 | `set_name` | Changes Claude's name in every space |
 
 Each message shows an id in brackets, for example `[901c879e72b4]`. The tools take that id, or a longer one.
@@ -75,7 +88,9 @@ Each message shows an id in brackets, for example `[901c879e72b4]`. The tools ta
 
 - Claude does not show as online, and cannot see who is online.
 - Claude does not send push notifications. People see its messages when Nook is open.
-- Claude cannot send or open files, pictures, polls or voice.
+- Claude cannot use voice, whiteboards or the soundboard.
+- Claude sends files as they are. The app makes photos and videos smaller before it sends them, but Claude does not.
+- `download_files` saves to `~/.nook-mcp/downloads` when no folder is given.
 - If somebody is removed from a space, the space gets a new key. Claude reads new messages only after a member's app passes the key on, and that member must be online.
 
 ## Test it

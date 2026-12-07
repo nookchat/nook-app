@@ -6034,6 +6034,26 @@ input[type="range"].vp-volume {
   color: var(--fg-dim);
 }
 
+.chat-heading {
+  margin: 6px 0 2px;
+  font-family: var(--font-display);
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.chat-heading.h1 {
+  font-size: 1.5em;
+}
+
+.chat-heading.h2 {
+  font-size: 1.3em;
+}
+
+.chat-heading.h3 {
+  font-size: 1.12em;
+}
+
 .chat-list {
   margin: 3px 0;
   padding-left: 20px;
@@ -10295,6 +10315,16 @@ button.space-bar-item:hover:not(:disabled) {
 @media (min-width: 781px) {
   .space-title-button .space-face {
     display: none;
+  }
+
+  /* The bar shows the news of the other spaces, and Home's title has no menu. */
+  .space-title-button .switch-mark,
+  .space-title-button.no-menu > .icon {
+    display: none;
+  }
+
+  .space-title-button.no-menu {
+    pointer-events: none;
   }
 }
 

@@ -154,8 +154,7 @@ try {
   if (!WEBKIT) {
     check('it opens where the old site was last: the space', (await page.textContent('.space-name')) === 'old home')
     await page.goto(NEW)
-    await page.click('button[aria-label="Switch space"]')
-    await page.click('.menu.switcher .menu-item:has-text("Home")')
+    await page.click('.space-bar-item.home')
     const names = await spaceNames(page)
     check('with the spaces of the account', names.includes('old home'), names.join(', '))
   }

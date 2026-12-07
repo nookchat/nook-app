@@ -1515,7 +1515,7 @@ export class ChatPanel {
                 ghost({ size: 56 }),
                 h('div', { class: 'chat-intro-words' }, [
                   h('div', { class: 'chat-intro-title', text: intro.title }),
-                  h('div', { class: 'chat-intro-text', text: intro.text }),
+                  h('div', { class: 'chat-intro-text' }, formatInline(intro.text)),
                 ]),
               ]),
       })
@@ -2691,6 +2691,9 @@ export class ChatPanel {
 }
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"']+/g
+/** A link with its own words: [words](https://...). */
+const NAMED_LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)<>"']+)\)/g
+const HEADING_RE = /^(#{1,3})\s+(.+?)\s*#*\s*$/
 const ESCAPABLE = '*_~`|\\'
 const INLINE_OPENERS = '`|~*_'
 
@@ -2757,6 +2760,15 @@ function formatText(
   let plain = 0
   while (i < lines.length) {
     const line = lines[i]
+    const heading = HEADING_RE.exec(line)
+    if (heading) {
+      out.push(
+        h('div', { class: `chat-heading h${heading[1].length}` }, formatLine(heading[2], names, me, colourOf, spoilerKeyBase, spoilers, spoilerAt)),
+      )
+      plain = 0
+      i += 1
+      continue
+    }
     if (line.startsWith('```')) {
       fence()
       plain = 0
@@ -2840,15 +2852,19 @@ function formatLine(
           const rest = chunk.slice(i)
           let match: RegExpExecArray | null = null
           let node: Node | null = null
+          // What is inside bold, italic or a strike may be styled too, and may hold a mention or a link.
+          const inner = (words: string): Node[] => formatLine(words, names, me, colourOf, spoilerKeyBase, spoilers, spoilerAt)
           if ((match = /^`([^`]+)`/.exec(rest))) node = h('code', { text: match[1] })
           else if ((match = /^\|\|([\s\S]+?)\|\|/.exec(rest))) {
             const key = `${spoilerKeyBase}:${spoilerAt.n++}`
             node = spoilerReveal(match[1], spoilers.isOpen(key), () => spoilers.open(key))
-          } else if ((match = /^~~([\s\S]+?)~~/.exec(rest))) node = h('s', { text: match[1] })
-          else if ((match = /^\*\*([\s\S]+?)\*\*/.exec(rest))) node = h('strong', { text: match[1] })
-          else if ((match = /^\*([^*\s][\s\S]*?)\*/.exec(rest))) node = h('em', { text: match[1] })
-          else if (!/\w/.test(chunk[i - 1] ?? '') && (match = /^_([^_\s][\s\S]*?)_(?!\w)/.exec(rest))) {
-            node = h('em', { text: match[1] })
+          } else if ((match = /^~~([\s\S]+?)~~/.exec(rest))) node = h('s', {}, inner(match[1]))
+          else if ((match = /^\*\*([\s\S]+?)\*\*(?!\*)/.exec(rest))) node = h('strong', {}, inner(match[1]))
+          else if ((match = /^\*([^*\s][\s\S]*?)\*/.exec(rest))) node = h('em', {}, inner(match[1]))
+          else if (!/\w/.test(chunk[i - 1] ?? '') && (match = /^__([^_\s][\s\S]*?)__(?!\w)/.exec(rest))) {
+            node = h('strong', {}, inner(match[1]))
+          } else if (!/\w/.test(chunk[i - 1] ?? '') && (match = /^_([^_\s][\s\S]*?)_(?!\w)/.exec(rest))) {
+            node = h('em', {}, inner(match[1]))
           }
           if (node && match) {
             flush()
@@ -2864,19 +2880,43 @@ function formatLine(
     })
   }
 
+  const pushLinks = (part: string): void => {
+    let last = 0
+    for (const match of part.matchAll(URL_RE)) {
+      const at = match.index ?? 0
+      if (at > last) pushInline(part.slice(last, at))
+      out.push(anchorTo(match[0], [document.createTextNode(match[0])]))
+      last = at + match[0].length
+    }
+    if (last < part.length) pushInline(part.slice(last))
+  }
+
   let last = 0
-  for (const match of line.matchAll(URL_RE)) {
+  for (const match of line.matchAll(NAMED_LINK_RE)) {
     const at = match.index ?? 0
-    if (at > last) pushInline(line.slice(last, at))
-    const anchor = h('a', { text: match[0] })
-    anchor.href = match[0]
-    anchor.target = '_blank'
-    anchor.rel = 'noopener noreferrer'
+    if (at > last) pushLinks(line.slice(last, at))
+    const label = formatLine(match[1], names, me, colourOf, spoilerKeyBase, spoilers, spoilerAt)
+    const anchor = anchorTo(match[2], label)
+    // The words may say anything: the address shows on hover, so a link cannot hide where it goes.
+    anchor.title = match[2]
     out.push(anchor)
     last = at + match[0].length
   }
-  if (last < line.length) pushInline(line.slice(last))
+  if (last < line.length) pushLinks(line.slice(last))
   return out
+}
+
+function anchorTo(href: string, label: Node[]): HTMLAnchorElement {
+  const anchor = h('a', {}, label)
+  anchor.href = href
+  anchor.target = '_blank'
+  anchor.rel = 'noopener noreferrer'
+  return anchor
+}
+
+/** One line of words with the chat's styles, for a topic, a status or an intro: no mentions, no blocks. */
+export function formatInline(text: string): Node[] {
+  return formatLine(text.replace(/\s*\n\s*/g, ' '), new Map(), '', () => '', 'inline', NO_SPOILER_HOOKS, { n: 0 })
 }
 
 

@@ -48,8 +48,7 @@ const toastSays = (page, words) =>
   )
 
 const toHome = async (page) => {
-  await page.click('button[aria-label="Switch space"]')
-  await page.click('.menu.switcher .menu-item:has-text("Home")')
+  await page.click('.space-bar-item.home')
 }
 
 try {
@@ -111,8 +110,7 @@ try {
   check('and it can be left from there', (await ada.$('.voice-dock:not(.hidden)')) === null)
   check('and from the space itself', (await ben.$('.voice-bar:not(.voice-dock):not(.hidden)')) === null)
 
-  await ada.click('button[aria-label="Switch space"]')
-  await ada.click('.menu.switcher .menu-item:has-text("calls")')
+  await ada.click('.space-bar-item[title="calls"]')
   await ada.waitForSelector(BOX)
   await ada.click(BOX)
   await ada.keyboard.type('/dm Ben hello')

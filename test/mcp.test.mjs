@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { check, finish, HOME, launch, makeSpace, poll, stoppedEarly, wait } from './harness.mjs'
@@ -140,6 +140,38 @@ try {
   await poll(async () => (await lines(alice, 'this one goes away')) === 1, 15_000)
   await use('delete_message', { message_id: otherId })
   check('a message the bot deletes goes for Alice', await poll(async () => (await lines(alice, 'this one goes away')) === 0, 15_000))
+
+  // Files: the bot seals one, Alice sees it, and the bot opens it again from the server.
+  const sample = path.join(home, 'notes.txt')
+  const sampleText = 'a file from Claude\n'.repeat(20000)
+  writeFileSync(sample, sampleText)
+  const withFile = await use('send_message', { text: 'here is a file', files: [sample] })
+  const fileId = withFile.match(/\[([0-9a-f]+)\]/)?.[1]
+  check('it sends a message with a file', /with 1 file/.test(withFile), withFile)
+  check('Alice sees the file', await poll(async () => (await alice.locator('.chat-row:has-text("here is a file") :text("notes.txt")').count()) > 0, 15_000))
+  const saved = await use('download_files', { message_id: fileId, folder: path.join(home, 'out') })
+  const savedPath = saved.match(/- (.+)/)?.[1]
+  check('it opens the file again, the same bytes', !!savedPath && readFileSync(savedPath, 'utf8') === sampleText, saved)
+
+  // Notes.
+  const made = await use('write_note', { title: 'Plan', text: '# Plan\n\n- one' })
+  check('it makes a note', /Made the note "Plan"/.test(made), made)
+  await use('write_note', { note: 'Plan', text: '- two', append: true })
+  const note = await use('read_note', { note: 'Plan' })
+  check('it adds to the note and reads it back', note.includes('- one') && note.includes('- two'), note)
+  check('the note is in the list', (await use('list_notes')).includes('Plan'))
+
+  // Polls.
+  const pollAsked = await use('create_poll', { question: 'Tea or coffee?', options: ['Tea', 'Coffee'] })
+  const pollId = pollAsked.match(/\[([0-9a-f]+)\]/)?.[1]
+  const voted = await use('vote', { message_id: pollId, option: 2 })
+  check('it asks a poll and votes in it', /2\. Coffee: 1 \(the bot\)/.test(voted), voted)
+
+  // Markdown in chat: a heading and a named link.
+  await use('send_message', { text: '## Big words\nsee [the site](https://example.com) **with _both_**' })
+  check('a heading shows as a heading', await poll(async () => (await alice.locator('.chat-heading.h2:has-text("Big words")').count()) === 1, 15_000))
+  check('a named link shows its words', (await alice.locator('a[href^="https://example.com"]:has-text("the site")').count()) === 1)
+  check('styles go inside styles', (await alice.locator('strong em:has-text("both")').count()) === 1)
 
   const notMine = await bot.callTool({ name: 'edit_message', arguments: { message_id: aliceId, text: 'changed' } })
   check('it cannot edit what somebody else wrote', notMine.isError === true)

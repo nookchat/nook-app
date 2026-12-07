@@ -298,9 +298,9 @@ try {
   await alice.mouse.move(0, 0)
   check('and the card goes with the pointer', (await alice.locator('.react-who').count()) === 0)
 
-  await alice.click('button[aria-label="Switch space"]')
+  await alice.click('.space-title-button')
   const opened = await alice.waitForSelector('.menu.switcher', { timeout: 5000 }).then(() => true, () => false)
-  await alice.click('button[aria-label="Switch space"]')
+  await alice.click('.space-title-button')
   await alice.waitForTimeout(400)
   const shut = (await alice.$('.menu.switcher')) === null
   check('the menu at the top left opens on a press, and closes on the next', opened && shut, `${opened} ${shut}`)

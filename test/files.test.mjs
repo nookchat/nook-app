@@ -318,8 +318,7 @@ try {
   const inDm = await waitFor(async () => {
     const hasItem = await alice.$('.dm-item')
     if (!hasItem) {
-      await alice.click('button[aria-label="Switch space"]')
-      await alice.click('.menu.switcher .menu-item:has-text("Home")')
+      await alice.click('.space-bar-item.home')
       return null
     }
     await alice.click('.dm-item')

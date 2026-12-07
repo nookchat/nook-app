@@ -2,6 +2,7 @@ import { spaces } from '../space/registry'
 import { ROOMS_CHANGED, type RoomNote } from '../store/notes'
 import { listSpaces } from '../store/spaces'
 import { h } from './dom'
+import { phone } from './gestures'
 import { ghost } from './ghost'
 import { icon } from './icons'
 import { openMenu, type MenuEntry } from './menu'
@@ -107,9 +108,10 @@ export function switcherButton(options: {
   const button = h(
     'button',
     {
-      class: 'space-title-button',
-      title: 'Switch space',
-      ariaLabel: 'Switch space',
+      // On a wide window the bar of spaces does the switch, so the menu has only this space's things.
+      class: `space-title-button${options.more ? '' : ' no-menu'}`,
+      title: options.more ? 'Space menu' : 'Switch space',
+      ariaLabel: options.more ? 'Space menu' : 'Switch space',
       on: { click: () => void openSwitcher(button, options) },
     },
     [options.face, options.name, mark, icon('chevron-down', 16)],
@@ -137,6 +139,12 @@ async function openSwitcher(
   anchor: HTMLElement,
   options: { active: string | null; nav: Navigation; more?: () => MenuEntry[] },
 ): Promise<void> {
+  const more = options.more?.() ?? []
+  // A wide window has the bar of spaces down the left to switch to a space or add one.
+  if (!phone()) {
+    if (more.length) openMenu(anchor, more, { className: 'switcher' })
+    return
+  }
   const rooms = await orderedSpaces()
   const direct = spaces.all().reduce((sum, s) => sum + s.unread().direct, 0)
   const entries: MenuEntry[] = [
@@ -165,7 +173,6 @@ async function openSwitcher(
       run: () => options.nav.add(),
     },
   ]
-  const more = options.more?.() ?? []
   if (more.length) entries.push('line', ...more)
   openMenu(anchor, entries, { className: 'switcher' })
 }

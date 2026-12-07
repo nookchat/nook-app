@@ -73,7 +73,7 @@ import { ask, askChannel, askSound, confirmDanger, pickSome } from './ask'
 import { saveScreen } from '../store/screen'
 import { channelMuted, channelMutedItself, MUTED_CHANGED, muteChannel, muteSpace, spaceMuted } from '../store/mute'
 import { cleanPresence, cleanStatusText, loadStatus, presenceLook, STATUS_CHANGED, type Presence } from '../store/status'
-import { avatarOf, ChatPanel } from './chat-panel'
+import { avatarOf, ChatPanel, formatInline } from './chat-panel'
 import { imageLinks } from '../pictures'
 import { clear, copyText, fmtKbps, h, keyed, onPress, roleInk, type KeyedRow } from './dom'
 import { forHowLong } from './game-card'
@@ -2011,7 +2011,7 @@ export class SpaceView {
         nsfw ? h('span', { class: 'nsfw-mark', text: 'NSFW', title: 'Pictures are blurred until clicked' }) : null,
       ]),
     )
-    if (topic) this.channelTitle.append(h('span', { class: 'channel-topic truncate', text: topic }))
+    if (topic) this.channelTitle.append(h('span', { class: 'channel-topic truncate', title: topic }, formatInline(topic)))
   }
 
   private renderSpaceName(chat: RoomChat): void {

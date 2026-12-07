@@ -35,8 +35,7 @@ try {
   const lockedLink = locker.url()
   check('a locked space keeps its lock in the link', /\.P(@|$)/.test(lockedLink), lockedLink)
 
-  await locker.click('button[aria-label="Switch space"]')
-  await locker.click('.menu.switcher .menu-item:has-text("Home")')
+  await locker.click('.space-bar-item.home')
   await atList(locker)
   check('one space in the list, not two', (await rows(locker)).length === 1)
 

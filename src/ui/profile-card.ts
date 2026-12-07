@@ -1,6 +1,6 @@
 import type { Listening } from '../net/listening'
 import type { Playing } from '../net/playing'
-import { avatarOf } from './chat-panel'
+import { avatarOf, formatInline } from './chat-panel'
 import { h } from './dom'
 import { gameCard } from './game-card'
 import { icon } from './icons'
@@ -67,7 +67,7 @@ export function profileCard(data: ProfileData): HTMLElement {
   ])
 
   const body = h('div', { class: 'profile-body' }, [who])
-  if (data.statusText) body.append(h('div', { class: 'profile-said', text: data.statusText }))
+  if (data.statusText) body.append(h('div', { class: 'profile-said' }, formatInline(data.statusText)))
 
   const section = (title: string, ...children: (Node | null)[]): HTMLElement =>
     h('section', { class: 'profile-section' }, [h('div', { class: 'profile-heading', text: title }), ...children])

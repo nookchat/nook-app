@@ -4,7 +4,8 @@ import { z } from 'zod'
 import { serverUrl } from '../../src/backend'
 import { formatSecret, parseLink } from '../../src/room'
 import { cleanName } from '../../src/chat'
-import { cleanChannel, DEFAULT_CHANNEL, type LogEvent, type Message } from '../../src/store/log'
+import { cleanChannel, cleanFiles, DEFAULT_CHANNEL, MAX_FILES, type Attachment, type LogEvent, type Message, type NoteInfo } from '../../src/store/log'
+import { downloadFile, uploadFiles } from './files'
 import { BotSpace } from './space'
 import { HOME, loadSpaces, saveName, saveSpaces, startIdentity, type SpaceNote } from './state'
 
@@ -114,7 +115,7 @@ function line(m: Message, names: Map<string, string>): string {
   const parts = [`[${short(m.id)}] ${when(m.at)} ${who}:`]
   if (m.replyTo) parts.push(`(${m.inThread ? 'in thread of' : 'reply to'} [${short(m.replyTo)}])`)
   parts.push(m.emote ? `*${m.text}*` : m.text)
-  if (m.poll) parts.push(`[poll: ${m.poll.question}]`)
+  if (m.poll) parts.push(`[poll: ${m.poll.question} | ${m.poll.options.map((o, i) => `${i + 1}. ${o} (${m.poll!.votes.get(i)?.size ?? 0})`).join(" | ")}]`)
   if (m.files?.length) parts.push(`[${m.files.length} file${m.files.length > 1 ? 's' : ''}: ${m.files.map((f) => f.name).join(', ')}]`)
   if (m.embeds?.length) parts.push(`[${m.embeds.length} embed${m.embeds.length > 1 ? 's' : ''}]`)
   if (m.edited) parts.push('(edited)')
@@ -211,6 +212,20 @@ server.registerTool(
   }),
 )
 
+const filesArg = z
+  .array(z.string())
+  .max(MAX_FILES)
+  .optional()
+  .describe(`Paths of files on this computer to attach, at most ${MAX_FILES}. Sealed end to end, as the app does.`)
+
+/** Puts the files up, if any. Words or files: a message needs one of the two. */
+async function attach(space: BotSpace, text: string | undefined, paths: string[] | undefined) {
+  if (!text?.trim() && !paths?.length) throw new Error('Give text, files, or both.')
+  return paths?.length ? uploadFiles(space.server, space.room.id, space.room.write, paths) : []
+}
+
+const filesNote = (n: number): string => (n ? ` with ${n} file${n > 1 ? 's' : ''}` : '')
+
 const spaceArg = z.string().optional().describe('The space name or room id. Not needed when the bot is in one space.')
 
 server.registerTool(
@@ -266,17 +281,26 @@ server.registerTool(
 server.registerTool(
   'send_message',
   {
-    description: 'Send a message to a channel. Markdown works. Mention somebody with @Name. Give reply_to to answer a message.',
+    description:
+      'Send a message to a channel. Markdown works. Mention somebody with @Name. Give reply_to to answer a message. Give files to attach files from this computer.',
     inputSchema: {
       space: spaceArg,
       channel: z.string().optional().describe('The channel name, without #. Default: general'),
-      text: z.string().min(1).describe('What to say'),
+      text: z.string().optional().describe('What to say. May be left out when files are given'),
+      files: filesArg,
       reply_to: z.string().optional().describe('The id of the message this answers'),
       in_thread: z.boolean().optional().describe('With reply_to: put the answer in that message\'s thread'),
     },
   },
   tool(
-    async ({ space: ref, channel: raw, text, reply_to, in_thread }: { space?: string; channel?: string; text: string; reply_to?: string; in_thread?: boolean }) => {
+    async ({
+      space: ref,
+      channel: raw,
+      text,
+      files,
+      reply_to,
+      in_thread,
+    }: { space?: string; channel?: string; text?: string; files?: string[]; reply_to?: string; in_thread?: boolean }) => {
       const space = await findSpace(ref)
       let channel = channelFor(space, raw)
       let replyTo: string | null = null
@@ -287,9 +311,12 @@ server.registerTool(
         channel = cleanChannel(String(target.body.channel ?? channel)) || channel
       }
       const info = space.chat.channelInfo(false).find((c) => c.name === channel)
-      if (info?.mediaOnly && !(replyTo && in_thread)) throw new Error(`#${channel} takes only pictures and files. Words go in a thread: use reply_to and in_thread.`)
-      const event = await writeIn<LogEvent>(space, (chat) => chat.say(text, channel, replyTo, in_thread === true))
-      return say(`Sent to #${channel} as [${short(event.id)}].`)
+      if (info?.mediaOnly && !(replyTo && in_thread) && !files?.length) {
+        throw new Error(`#${channel} takes only pictures and files. Attach files, or put words in a thread with reply_to and in_thread.`)
+      }
+      const attached = await attach(space, text, files)
+      const event = await writeIn<LogEvent>(space, (chat) => chat.say(text ?? '', channel, replyTo, in_thread === true, false, attached))
+      return say(`Sent to #${channel}${filesNote(attached.length)} as [${short(event.id)}].`)
     },
   ),
 )
@@ -373,14 +400,20 @@ server.registerTool(
 server.registerTool(
   'send_dm',
   {
-    description: 'Send a direct message to one person in a space. Only they and the bot can read it.',
-    inputSchema: { space: spaceArg, to: z.string().describe('Their name, or their key from list_members'), text: z.string().min(1) },
+    description: 'Send a direct message to one person in a space. Only they and the bot can read it. Markdown works. Give files to attach files from this computer.',
+    inputSchema: {
+      space: spaceArg,
+      to: z.string().describe('Their name, or their key from list_members'),
+      text: z.string().optional().describe('What to say. May be left out when files are given'),
+      files: filesArg,
+    },
   },
-  tool(async ({ space: ref, to, text }: { space?: string; to: string; text: string }) => {
+  tool(async ({ space: ref, to, text, files }: { space?: string; to: string; text?: string; files?: string[] }) => {
     const space = await findSpace(ref)
     const person = findPerson(space, to)
-    const event = await writeIn<LogEvent>(space, (chat) => chat.sayDirect(person.key, text))
-    return say(`Sent a direct message to ${person.name || person.key.slice(0, 8)} as [${short(event.id)}].`)
+    const attached = await attach(space, text, files)
+    const event = await writeIn<LogEvent>(space, (chat) => chat.sayDirect(person.key, text ?? '', attached))
+    return say(`Sent a direct message to ${person.name || person.key.slice(0, 8)}${filesNote(attached.length)} as [${short(event.id)}].`)
   }),
 )
 
@@ -407,6 +440,275 @@ server.registerTool(
     if (list.length === 0) return say(`No direct messages with ${person.name || other}.`)
     const names = space.chat.log.names()
     return say(list.map((m) => line(m, names)).join('\n'))
+  }),
+)
+
+/** A note the bot may see, by its id, the start of its id, or its title. */
+function findNote(space: BotSpace, ref: string): NoteInfo {
+  const want = ref.trim().toLowerCase()
+  const notes = space.chat.notes()
+  const hit =
+    notes.find((n) => n.id === want) ??
+    notes.find((n) => n.title.toLowerCase() === want) ??
+    (want.length >= 4 ? notes.find((n) => n.id.startsWith(want)) : undefined) ??
+    notes.find((n) => n.title.toLowerCase().includes(want))
+  if (!hit) throw new Error(`No note "${ref}". The notes are: ${notes.map((n) => `${n.title} [${n.id}]`).join(', ') || 'none'}.`)
+  return hit
+}
+
+/** The files a message or direct message carries. */
+async function filesOf(space: BotSpace, event: LogEvent): Promise<Attachment[]> {
+  if (event.kind === 'dm') {
+    await space.chat.readDirect()
+    return space.chat.directFiles(event.id)
+  }
+  return cleanFiles(event.body.files)
+}
+
+server.registerTool(
+  'list_notes',
+  {
+    description: 'List the notes of a space the bot can see: shared pages written in Markdown.',
+    inputSchema: { space: spaceArg },
+  },
+  tool(async ({ space: ref }: { space?: string }) => {
+    const space = await findSpace(ref)
+    const notes = space.chat.notes()
+    if (notes.length === 0) return say(`No notes in "${space.name}".`)
+    const names = space.chat.log.names()
+    const rows = notes.map((n) => `- [${n.id}] ${n.title}  (last by ${names.get(n.by) || n.by.slice(0, 8)} ${when(n.at)}, ${n.text.length} characters)`)
+    return say(`Notes in "${space.name}":\n${rows.join('\n')}`)
+  }),
+)
+
+server.registerTool(
+  'read_note',
+  {
+    description: 'Read a note, by its title or its id from list_notes. The text is Markdown.',
+    inputSchema: { space: spaceArg, note: z.string().describe('The note title or id') },
+  },
+  tool(async ({ space: ref, note: which }: { space?: string; note: string }) => {
+    const space = await findSpace(ref)
+    const note = findNote(space, which)
+    return say(`# ${note.title}  [${note.id}]\n\n${note.text || '(empty)'}`)
+  }),
+)
+
+server.registerTool(
+  'write_note',
+  {
+    description:
+      'Make a new note, or change one. Without note, makes a new one. With note, changes its title or text: what is left out stays. The text is Markdown and replaces the whole note.',
+    inputSchema: {
+      space: spaceArg,
+      note: z.string().optional().describe('The title or id of a note to change. Leave out to make a new note'),
+      title: z.string().optional().describe('The title'),
+      text: z.string().optional().describe('The whole text, in Markdown'),
+      append: z.boolean().optional().describe('true adds text to the end of the note in place of replacing it'),
+    },
+  },
+  tool(
+    async ({ space: ref, note: which, title, text, append }: { space?: string; note?: string; title?: string; text?: string; append?: boolean }) => {
+      const space = await findSpace(ref)
+      if (!which) {
+        const id = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join('')
+        await writeIn(space, (chat) => chat.saveNote(id, title?.trim() || 'Untitled', text ?? ''))
+        return say(`Made the note "${title?.trim() || 'Untitled'}" [${id}].`)
+      }
+      const note = findNote(space, which)
+      if (title === undefined && text === undefined) throw new Error('Give a title, text, or both.')
+      const body = text !== undefined && append ? `${note.text.replace(/\s+$/, '')}${note.text.trim() ? '\n\n' : ''}${text}` : text
+      await writeIn(space, (chat) => chat.saveNote(note.id, title, body))
+      return say(`Saved the note "${title?.trim() || note.title}" [${note.id}].`)
+    },
+  ),
+)
+
+server.registerTool(
+  'delete_note',
+  {
+    description: 'Delete a note.',
+    inputSchema: { space: spaceArg, note: z.string().describe('The note title or id') },
+  },
+  tool(async ({ space: ref, note: which }: { space?: string; note: string }) => {
+    const space = await findSpace(ref)
+    const note = findNote(space, which)
+    await writeIn(space, (chat) => chat.dropNote(note.id))
+    return say(`Deleted the note "${note.title}".`)
+  }),
+)
+
+server.registerTool(
+  'list_threads',
+  {
+    description: 'List the threads in a channel, newest first. Read one with read_thread.',
+    inputSchema: { space: spaceArg, channel: z.string().optional().describe('The channel name, without #. Default: every channel the bot can see') },
+  },
+  tool(async ({ space: ref, channel: raw }: { space?: string; channel?: string }) => {
+    const space = await findSpace(ref)
+    const channel = raw ? channelFor(space, raw) : null
+    const list = space.chat
+      .threads()
+      .filter((t) => (channel ? t.root.channel === channel : space.chat.mayEnter(space.chat.me, t.root.channel)))
+      .sort((a, b) => b.last - a.last)
+      .slice(0, 50)
+    if (list.length === 0) return say(`No threads${channel ? ` in #${channel}` : ''}.`)
+    const names = space.chat.log.names()
+    return say(list.map((t) => `#${t.root.channel} ${line(t.root, names)}, ${t.replies} replies, last ${when(t.last)}`).join('\n'))
+  }),
+)
+
+server.registerTool(
+  'read_thread',
+  {
+    description: 'Read a thread: the message it started from, then its replies, oldest first.',
+    inputSchema: {
+      space: spaceArg,
+      message_id: z.string().describe('The id of the message the thread hangs from'),
+      limit: z.number().int().min(1).max(200).optional().describe('How many replies, the newest. Default 50'),
+    },
+  },
+  tool(async ({ space: ref, message_id, limit }: { space?: string; message_id: string; limit?: number }) => {
+    const space = await findSpace(ref)
+    const root = findEvent(space, message_id)
+    const thread = space.chat.threadOf(root.id).filter((m) => !m.retracted)
+    if (thread.length === 0) return say('That thread is empty.')
+    const names = space.chat.log.names()
+    const [first, ...replies] = thread[0]?.id === root.id ? thread : [null, ...thread]
+    const shown = replies.slice(-(limit ?? 50))
+    const head = first ? `${line(first, names)}\n---\n` : ''
+    return say(`${head}${shown.map((m) => line(m!, names)).join('\n') || '(no replies yet)'}`)
+  }),
+)
+
+server.registerTool(
+  'create_poll',
+  {
+    description: 'Ask a poll in a channel, with 2 to 6 options.',
+    inputSchema: {
+      space: spaceArg,
+      channel: z.string().optional().describe('The channel name, without #. Default: general'),
+      question: z.string().min(1).max(200),
+      options: z.array(z.string().min(1).max(80)).min(2).max(6),
+    },
+  },
+  tool(async ({ space: ref, channel: raw, question, options }: { space?: string; channel?: string; question: string; options: string[] }) => {
+    const space = await findSpace(ref)
+    const channel = channelFor(space, raw)
+    const event = await writeIn<LogEvent>(space, (chat) => chat.askPoll(question, options, channel))
+    return say(`Asked the poll in #${channel} as [${short(event.id)}].`)
+  }),
+)
+
+server.registerTool(
+  'vote',
+  {
+    description: 'Vote in a poll, or see its votes. Options count from 1.',
+    inputSchema: {
+      space: spaceArg,
+      message_id: z.string().describe('The poll id'),
+      option: z.number().int().min(1).max(6).optional().describe('The option to vote for, from 1. Leave out to only see the votes'),
+    },
+  },
+  tool(async ({ space: ref, message_id, option }: { space?: string; message_id: string; option?: number }) => {
+    let space = await findSpace(ref)
+    const target = findEvent(space, message_id)
+    if (target.kind !== 'poll') throw new Error('That message is not a poll.')
+    if (option !== undefined) {
+      await writeIn(space, (chat) => chat.vote(target.id, option - 1))
+      space = await findSpace(space.room.id)
+    }
+    const poll = space.chat.messages(String(target.body.channel ?? DEFAULT_CHANNEL)).find((m) => m.id === target.id)?.poll
+    if (!poll) return say(option ? `Voted for option ${option}.` : 'Could not read that poll.')
+    const rows = poll.options.map((o, i) => `${i + 1}. ${o}: ${poll.votes.get(i)?.size ?? 0}${poll.mine === i ? ' (the bot)' : ''}`)
+    return say(`${option ? `Voted for option ${option}.\n` : ''}${poll.question}\n${rows.join('\n')}`)
+  }),
+)
+
+server.registerTool(
+  'pin_message',
+  {
+    description: 'Pin a message in its channel, or take the pin away. Needs a level that may pin.',
+    inputSchema: { space: spaceArg, message_id: z.string(), on: z.boolean().optional().describe('false takes the pin away. Default true') },
+  },
+  tool(async ({ space: ref, message_id, on }: { space?: string; message_id: string; on?: boolean }) => {
+    const space = await findSpace(ref)
+    if (!space.chat.can('pin')) throw new Error('The bot\'s level may not pin messages here.')
+    const target = findEvent(space, message_id)
+    await writeIn(space, (chat) => chat.pin(target.id, on !== false))
+    return say(`${on === false ? 'Took the pin from' : 'Pinned'} [${short(target.id)}].`)
+  }),
+)
+
+server.registerTool(
+  'list_pins',
+  {
+    description: 'List the pinned messages in a channel.',
+    inputSchema: { space: spaceArg, channel: z.string().optional().describe('The channel name, without #. Default: general') },
+  },
+  tool(async ({ space: ref, channel: raw }: { space?: string; channel?: string }) => {
+    const space = await findSpace(ref)
+    const channel = channelFor(space, raw)
+    const pinned = space.chat.messages(channel).filter((m) => m.pinned && !m.retracted)
+    if (pinned.length === 0) return say(`Nothing is pinned in #${channel}.`)
+    const names = space.chat.log.names()
+    return say(pinned.map((m) => line(m, names)).join('\n'))
+  }),
+)
+
+server.registerTool(
+  'create_channel',
+  {
+    description: 'Make a text channel. Needs a level that may change channels.',
+    inputSchema: { space: spaceArg, name: z.string().min(1).describe('The channel name'), topic: z.string().max(140).optional() },
+  },
+  tool(async ({ space: ref, name, topic }: { space?: string; name: string; topic?: string }) => {
+    const space = await findSpace(ref)
+    if (!space.chat.can('channels')) throw new Error('The bot\'s level may not make channels here.')
+    const clean = cleanChannel(name)
+    if (!clean) throw new Error('That channel name is empty.')
+    if (space.chat.channels().includes(clean)) throw new Error(`#${clean} is there already.`)
+    await writeIn(space, async (chat) => {
+      await chat.makeChannel(clean)
+      if (topic) await chat.setTopic(clean, topic)
+    })
+    return say(`Made #${clean}.`)
+  }),
+)
+
+server.registerTool(
+  'set_topic',
+  {
+    description: 'Change what a channel is for: the line under its name. Markdown works. Needs a level that may change channels.',
+    inputSchema: { space: spaceArg, channel: z.string().describe('The channel name, without #'), topic: z.string().max(140) },
+  },
+  tool(async ({ space: ref, channel: raw, topic }: { space?: string; channel: string; topic: string }) => {
+    const space = await findSpace(ref)
+    if (!space.chat.can('channels')) throw new Error('The bot\'s level may not change channels here.')
+    const channel = channelFor(space, raw)
+    await writeIn(space, (chat) => chat.setTopic(channel, topic))
+    return say(topic.trim() ? `Set the topic of #${channel}.` : `Took the topic from #${channel}.`)
+  }),
+)
+
+server.registerTool(
+  'download_files',
+  {
+    description: 'Save the files of a message or a direct message to a folder on this computer, and give their paths, to open them.',
+    inputSchema: {
+      space: spaceArg,
+      message_id: z.string(),
+      folder: z.string().optional().describe(`The folder to save in. Default: ${HOME}/downloads`),
+    },
+  },
+  tool(async ({ space: ref, message_id, folder }: { space?: string; message_id: string; folder?: string }) => {
+    const space = await findSpace(ref)
+    const target = findEvent(space, message_id)
+    const files = await filesOf(space, target)
+    if (files.length === 0) throw new Error('That message has no files.')
+    const saved: string[] = []
+    for (const file of files) saved.push(await downloadFile(space.server, space.room.id, file, folder ?? `${HOME}/downloads`))
+    return say(`Saved:\n${saved.map((p) => `- ${p}`).join('\n')}`)
   }),
 )
 

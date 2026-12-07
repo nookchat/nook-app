@@ -96,8 +96,7 @@ try {
 
   // The phone need not have the space open: from Home, the same soundboard is there.
   await phone.keyboard.press('Escape')
-  await phone.click('button[aria-label="Switch space"]')
-  await phone.click('.menu.switcher .menu-item:has-text("Home")')
+  await phone.click('.space-bar-item.home')
   await phone.waitForSelector('.home-grid-shell')
   const fromHome = await phone
     .waitForSelector('.remote-board:not(.hidden) button:has-text("Soundboard")', { timeout: 15_000 })
