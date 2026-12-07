@@ -46,10 +46,18 @@ export async function captureScreen(options: CaptureOptions): Promise<ScreenCapt
   }
 
   // The extra fields are Chromium only. Other browsers ignore what they do not know.
+  // restrictOwnAudio keeps Nook's own sound (the voices in the call) out of the system audio, so
+  // nobody hears themselves come back through the share. The desktop app honours it too: Electron
+  // then picks the loopback that leaves its own process out.
   const constraints = {
     video,
     audio: options.wantSystemAudio
-      ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      ? {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          restrictOwnAudio: true,
+        }
       : false,
     systemAudio: options.wantSystemAudio ? 'include' : 'exclude',
     selfBrowserSurface: 'exclude',

@@ -17,6 +17,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-07',
+    title: 'No more echo when you share your screen',
+    items: [
+      'When you share your screen with sound, the voices in the call stay out of it, so nobody hears themselves back.',
+    ],
+  },
+  {
     id: '2026-11-11',
     title: 'A fresh, cleaner look',
     items: [
