@@ -10067,3 +10067,398 @@ input.invalid:focus {
     opacity: 0.3;
   }
 }
+
+/* Settings, Claude: three numbered steps, each a round number and its words. */
+.claude-step {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding-top: 8px;
+}
+
+.claude-step-n {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 14px;
+}
+
+.claude-step-title {
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------------------------------------------
+   Cozy: the look picked on the design canvas (option B). Round faces, warm tinted panes, a colour
+   for each person, and ember where you are. These rules come last, so they win over the plainer
+   ones above with the same weight.
+   ------------------------------------------------------------------------------------------------ */
+
+:root {
+  /* Ember is the colour of doing: the main buttons, switches on, the channel you are in. */
+  --beam: var(--accent);
+  --beam-fg: var(--on-accent);
+  --beam-hover: color-mix(in srgb, var(--accent) 88%, var(--text-primary));
+  --chip-radius: var(--radius-pill);
+  --tag-radius: var(--radius-pill);
+  /* A person's name in their own hue (--hue on the name): dark enough to read on every pane. */
+  --name-l: 0.47;
+  --name-c: 0.15;
+  --pane-tint: var(--surface-rail);
+}
+
+:root[data-theme="dark"] {
+  --name-l: 0.8;
+  --name-c: 0.11;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --name-l: 0.8;
+    --name-c: 0.11;
+  }
+}
+
+/* Faces: a stronger tint, so each person and space has a colour you remember. */
+.avatar,
+.space-face,
+.space-tile {
+  --tint-bg: color-mix(in oklch, oklch(0.75 0.14 var(--hue, 40)) 55%, var(--surface-1));
+  --tint-fg: color-mix(in oklch, oklch(0.42 0.15 var(--hue, 40)) 70%, var(--text-primary));
+}
+
+:root[data-theme="dark"] :is(.avatar, .space-face, .space-tile) {
+  --tint-bg: color-mix(in oklch, oklch(0.55 0.12 var(--hue, 40)) 70%, var(--surface-1));
+  --tint-fg: color-mix(in oklch, oklch(0.93 0.05 var(--hue, 40)) 80%, var(--text-primary));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) :is(.avatar, .space-face, .space-tile) {
+    --tint-bg: color-mix(in oklch, oklch(0.55 0.12 var(--hue, 40)) 70%, var(--surface-1));
+    --tint-fg: color-mix(in oklch, oklch(0.93 0.05 var(--hue, 40)) 80%, var(--text-primary));
+  }
+}
+
+/* The bar of spaces down the left of a wide window (src/ui/space-bar.ts). */
+.space-bar {
+  flex: 0 0 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  background: var(--surface-bar);
+}
+
+.space-bar-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.space-bar-line {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--border);
+}
+
+button.space-bar-item {
+  position: relative;
+  flex: 0 0 auto;
+  width: 48px;
+  min-width: 48px;
+  height: 48px;
+  min-height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+button.space-bar-item:hover:not(:disabled) {
+  background: transparent;
+}
+
+.space-bar-face {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  overflow: hidden;
+  transition: border-radius var(--dur-fast) var(--ease);
+}
+
+.space-bar-item .space-face {
+  --size: 48px;
+  border-radius: 50%;
+  transition: border-radius var(--dur-fast) var(--ease);
+}
+
+.space-bar-item:hover .space-bar-face,
+.space-bar-item.current .space-bar-face,
+.space-bar-item:hover .space-face,
+.space-bar-item.current .space-face {
+  border-radius: 16px;
+}
+
+.space-bar-item.home .space-bar-face {
+  background: var(--surface-1);
+}
+
+.space-bar-item.home.current .space-bar-face {
+  background: var(--accent-soft);
+}
+
+.space-bar-item.add .space-bar-face {
+  background: var(--surface-0);
+  color: var(--good);
+}
+
+.space-bar-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Where you are: a bar at the edge beside the face. News waiting: a short one. */
+.space-bar-item.current::before,
+.space-bar-item.news::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 20px;
+  width: 4px;
+  height: 8px;
+  border-radius: 0 4px 4px 0;
+  background: var(--text-primary);
+}
+
+.space-bar-item.current::before {
+  top: 8px;
+  height: 32px;
+}
+
+.space-bar-count {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  border: 3px solid var(--surface-bar);
+  box-sizing: content-box;
+  background: var(--danger);
+  color: var(--on-live);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+@media (max-width: 780px) {
+  .space-bar {
+    display: none;
+  }
+}
+
+/* The panes: warm tinted, with no line; the conversation is the lighter page between them. */
+.rail,
+.settings-nav {
+  background: var(--pane-tint);
+}
+
+.rail-left,
+.rail-right,
+.settings-nav {
+  border-left: 0;
+  border-right: 0;
+}
+
+/* The bar of spaces already shows the space's face, so the title is its name, in the display type. */
+@media (min-width: 781px) {
+  .space-title-button .space-face {
+    display: none;
+  }
+}
+
+.space-title {
+  min-height: 56px;
+}
+
+.space-name,
+.pane-name {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+}
+
+.rail-head .eyebrow {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg-dim);
+  letter-spacing: 0;
+}
+
+.rail-item {
+  min-height: 38px;
+  padding: 4px 10px;
+  color: var(--fg-dim);
+}
+
+.rail-item.on,
+.rail-item.on:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 700;
+}
+
+.rail-item.on > .icon,
+.rail-item.on .icon {
+  opacity: 1;
+  color: var(--on-accent);
+}
+
+/* In voice: the faces get a ring of their own colour, and a thick green one while talking. */
+.voice-member.talking .avatar {
+  box-shadow: 0 0 0 2px var(--pane-tint), 0 0 0 4px var(--good);
+}
+
+/* The call and you: round cards at the foot of the channels, not strips. */
+.voice-bar {
+  margin: 8px 8px 0;
+  padding: 10px 10px 10px 14px;
+  border-top: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+}
+
+.me-panel {
+  margin: 8px;
+  min-height: 52px;
+  border-top: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+}
+
+.me-face > .dot {
+  box-shadow: 0 0 0 3px var(--surface-1);
+}
+
+/* The channel's name over the conversation, in the display type. */
+.channel-name {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+}
+
+/* The top of a conversation: the ghost says hello. */
+.chat-intro {
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+}
+
+.chat-intro-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.chat-intro-title {
+  font-size: 26px;
+  line-height: 32px;
+}
+
+/* Every name in its person's colour. A level's own colour, set on the name, still wins. */
+.chat-name {
+  font-weight: 700;
+  color: oklch(var(--name-l) var(--name-c) var(--hue, 40));
+}
+
+.person-name {
+  font-weight: 600;
+  color: oklch(var(--name-l) var(--name-c) var(--hue, 40));
+}
+
+/* The box to write in: round, with round buttons, and the ember send. */
+.compose-box {
+  border-radius: 26px;
+  border: 2px solid var(--surface-2);
+  box-shadow: none;
+  padding-left: 18px;
+}
+
+.compose-box.can-attach {
+  padding-left: 8px;
+}
+
+.compose-box:focus-within {
+  border-color: var(--accent);
+}
+
+.compose-box > button.icon-only,
+.compose-box > .send-button {
+  border-radius: 50%;
+}
+
+.attach-button {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+/* The voice channel you are in: a soft ember, so the text channel you read stays the one lit. */
+.rail-item.voice-head.on,
+.rail-item.voice-head.on:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+
+.rail-item.voice-head.on .icon {
+  color: var(--fg);
+}
+
+/* A link's card: a soft tinted block, no line round it and no shadow. */
+.link-card:not(.large) {
+  border-color: transparent;
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+@media (min-width: 781px) {
+  button.settings-tab.on,
+  button.settings-tab.on:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 700;
+  }
+
+  button.settings-tab.on .icon {
+    color: var(--on-accent);
+  }
+}
+
+/* Room over the logo on Home, so it does not touch the top of the window. */
+.home-hero {
+  padding-top: 16px;
+}

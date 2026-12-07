@@ -1511,8 +1511,12 @@ export class ChatPanel {
           intro.loading
             ? h('div', { class: 'chat-intro' }, [spinner('Loading messages', 'big')])
             : h('div', { class: 'chat-intro' }, [
-                h('div', { class: 'chat-intro-title', text: intro.title }),
-                h('div', { class: 'chat-intro-text', text: intro.text }),
+                // The ghost says hello at the top of every conversation.
+                ghost({ size: 56 }),
+                h('div', { class: 'chat-intro-words' }, [
+                  h('div', { class: 'chat-intro-title', text: intro.title }),
+                  h('div', { class: 'chat-intro-text', text: intro.text }),
+                ]),
               ]),
       })
     }
@@ -1738,6 +1742,8 @@ export class ChatPanel {
 
     if (first) {
       const name = h('span', { class: 'chat-name', text: who })
+      // Each name in its person's own colour, the hue of their face; a level's colour wins.
+      name.style.setProperty('--hue', String(spaceHue(m.author)))
       const colour = this.colourOf(m.author)
       if (colour) name.style.color = roleInk(colour)
       row.classList.add('first')
@@ -1956,6 +1962,7 @@ export class ChatPanel {
   pinnedCard(m: Message, open: () => void): HTMLElement {
     const who = m.name || shortKey(m.author)
     const name = h('span', { class: 'chat-name', text: who })
+    name.style.setProperty('--hue', String(spaceHue(m.author)))
     const colour = this.colourOf(m.author)
     if (colour) name.style.color = roleInk(colour)
     // Only what was said, and what came with it: nothing plays here, and a click goes to the message.

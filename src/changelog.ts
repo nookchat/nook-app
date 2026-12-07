@@ -17,6 +17,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-07-3',
+    title: 'A cozier Nook, and Claude in your spaces',
+    items: [
+      'Your spaces sit in a bar down the left, each one a round face. One click hops between them.',
+      'Everybody\'s name is in their own colour, so a busy chat is easy to follow.',
+      'Softer, rounder shapes everywhere, warm side panes, and the ghost says hello at the top of every channel.',
+      'The channel you are in glows orange.',
+      'New in Settings: Claude. Add Claude to a space, and it can catch you up, reply and react.',
+    ],
+  },
+  {
     id: '2026-12-07-2',
     title: 'Easier to read on a big screen',
     items: [

@@ -25,7 +25,8 @@
     "ios": "cap sync ios && cap open ios",
     "ios:release": "scripts/ios-release.sh",
     "ios:upload": "scripts/ios-release.sh --upload",
-    "android:apk": "cap sync android && cd android && ./gradlew assembleSideload"
+    "android:apk": "cap sync android && cd android && ./gradlew assembleSideload",
+    "build:mcp": "npm --prefix mcp ci --no-audit --no-fund && npm --prefix mcp run build && cp mcp/dist/nook-mcp.mjs dist/nook-mcp.mjs"
   },
   "dependencies": {
     "@capacitor/core": "^8.5.2",

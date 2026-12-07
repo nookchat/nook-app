@@ -9,6 +9,7 @@ import { loadIdentity, saveDisplayName } from '../store/identity'
 import { spaces } from '../space/registry'
 import { addServer, knownServers, newSpaceServer, ownServers } from '../store/server-spaces'
 import { aboutSettings } from './about'
+import { claudeSettings } from './claude-settings'
 import { coverThumb, saveAvatar, saveCover, squareThumb } from './avatar'
 import { avatarOf } from './chat-panel'
 import { clear, copyText, h } from './dom'
@@ -542,6 +543,13 @@ export function settingsView(actions: SettingsActions): HTMLElement {
       icon: 'keyboard',
       group: 'App settings',
       build: () => shortcutSettings(),
+    },
+    {
+      id: 'claude',
+      label: 'Claude',
+      icon: 'link',
+      group: 'App settings',
+      build: () => claudeSettings(),
     },
     {
       id: 'activity',

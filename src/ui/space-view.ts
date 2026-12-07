@@ -50,7 +50,7 @@ import {
 import type { RoomChat } from '../store/room-chat'
 import { filesFor, isCallChannel, type SpaceRuntime } from '../space/runtime'
 import { spaces } from '../space/registry'
-import { spaceFace, switcherButton } from './space-switcher'
+import { spaceFace, spaceHue, switcherButton } from './space-switcher'
 import { voiceDock } from './call'
 import { chirpMention, chirpMessage, chirpStream, isNews, speak } from './sounds'
 import type { LinkQuality } from '../net/voice'
@@ -4183,7 +4183,8 @@ export class SpaceView {
   private personRow(row: PersonRow, role: string, avatar: string): HTMLElement {
     const label = row.name || shortKey(row.key)
     const level = this.chat?.levelOf(row.key)
-    const shown = h('span', { class: 'truncate', text: row.you ? `${label} (you)` : label })
+    const shown = h('span', { class: 'truncate person-name', text: row.you ? `${label} (you)` : label })
+    shown.style.setProperty('--hue', String(spaceHue(row.key)))
     if (level?.colour) shown.style.color = roleInk(level.colour)
 
     // Who is talking shows in the voice channel on the left, not here.

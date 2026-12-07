@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "module": "ESNext",
+    "target": "ES2022"
+  },
+  "include": ["src/**/*.ts", "../src/vite-env.d.ts"]
+}

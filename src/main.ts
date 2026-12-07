@@ -43,6 +43,7 @@ import { HomeView, type DirectRef } from './ui/home-view'
 import { noticePicture, notify, notifyText, notifyWhat, offerNotify } from './ui/notify'
 import { keepVoiceOnPhone } from './ui/phone-voice'
 import { createWindow, type WindowChrome } from './ui/shell'
+import { spaceBar } from './ui/space-bar'
 import { tabBar, type Tab } from './ui/tab-bar'
 import { chirpMention, isNews, warmSounds } from './ui/sounds'
 import { spaceList } from './ui/space-list'
@@ -118,7 +119,8 @@ function tabSpace(): SpaceRuntime | null {
   return (last?.kind === 'space' ? spaces.get(last.room) : undefined) ?? spaces.all()[0] ?? null
 }
 
-function freshWindow(title: string, tab: Tab): WindowChrome {
+/** `here` is the secret of the space on screen, for the space bar to mark. */
+function freshWindow(title: string, tab: Tab, here: string | null = null): WindowChrome {
   active?.destroy()
   active = null
   clear(mount)
@@ -128,6 +130,8 @@ function freshWindow(title: string, tab: Tab): WindowChrome {
     open: (room) =>
       void enter(room.secret, room.locked === true, room.password ?? '', false, '', room.server ?? ''),
   })
+  // Down the left of a wide window, the spaces; along the bottom of a phone, the tabs.
+  chrome.root.prepend(spaceBar(chrome.nav, here, tab === 'you'))
   chrome.root.append(
     tabBar(tab, {
       home: () => void showHome(),
@@ -194,7 +198,7 @@ window.addEventListener('storage', (ev) => {
 
 function openSpace(space: SpaceRuntime): void {
   lastSpace = space
-  const chrome = freshWindow('Nook', 'space')
+  const chrome = freshWindow('Nook', 'space', space.secret)
   setLinkSecret(space.secret, space.locked, space.server)
   const view = new SpaceView(
     chrome.body,

@@ -26,7 +26,7 @@ function saveOrder(order: string[]): void {
   }
 }
 
-async function orderedSpaces(): Promise<RoomNote[]> {
+export async function orderedSpaces(): Promise<RoomNote[]> {
   const rooms = hideShadows((await listSpaces()).filter((r) => !r.closed))
   const known = loadOrder()
   const knownSet = new Set(known)

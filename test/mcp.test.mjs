@@ -1,0 +1,197 @@
+import { spawn, spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { check, finish, HOME, launch, makeSpace, poll, stoppedEarly, wait } from './harness.mjs'
+import { startServer } from './pg.mjs'
+import { Client } from '../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js'
+import { StdioClientTransport } from '../mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js'
+
+// The Nook MCP server: Claude as a member of a space, with its own key. It joins by an invite,
+// reads what people wrote, and what it writes shows for them under its own name.
+
+const PORT = 8871
+const PAGE_PORT = 5193
+const APP_URL = `http://localhost:${PAGE_PORT}/`
+const root = new URL('..', import.meta.url).pathname
+
+const built = spawnSync(process.execPath, [path.join(root, 'mcp/build.mjs')], { encoding: 'utf8' })
+if (built.status !== 0) throw new Error(`the MCP server did not build: ${built.stderr}`)
+
+const server = await startServer(PORT)
+const vite = spawn('npx', ['vite', '--port', String(PAGE_PORT), '--strictPort'], {
+  env: { ...process.env, VITE_NOOK_SERVER: server.url },
+  stdio: ['ignore', 'pipe', 'pipe'],
+  detached: true,
+})
+await new Promise((ready, fail) => {
+  const late = setTimeout(() => fail(new Error('Vite did not start')), 30_000)
+  vite.stdout.on('data', (b) => {
+    if (!/ready in/.test(String(b))) return
+    clearTimeout(late)
+    ready()
+  })
+})
+
+const home = mkdtempSync(path.join(tmpdir(), 'nook-mcp-'))
+const browser = await launch()
+const BOX = '[aria-label="Write a message"]'
+let bot = null
+
+async function startBot() {
+  const client = new Client({ name: 'nook-test', version: '1' })
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [path.join(root, 'mcp/dist/nook-mcp.mjs')],
+      env: { ...process.env, NOOK_MCP_HOME: home, NOOK_SERVER: server.url },
+      stderr: 'inherit',
+    }),
+  )
+  return client
+}
+
+/** Calls a tool, and gives its words, or throws its error. */
+async function use(name, args = {}) {
+  const out = await bot.callTool({ name, arguments: args })
+  const text = out.content.map((c) => c.text).join('\n')
+  if (out.isError) throw new Error(`${name}: ${text}`)
+  return text
+}
+
+const lines = (page, text) => page.locator(`.chat-line:has-text("${text}")`).count()
+
+try {
+  const alice = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
+  await alice.goto(APP_URL)
+  await alice.evaluate(() => localStorage.setItem('nook.name.v1', 'Alice'))
+  await alice.reload()
+  await alice.waitForSelector(HOME)
+  await makeSpace(alice, 'Bot test')
+  await alice.waitForSelector(BOX)
+  await alice.click(BOX)
+  await alice.keyboard.type('hello bot, are you there?')
+  await alice.keyboard.press('Enter')
+  await wait(1200)
+
+  await alice.click('.space-title-button')
+  await alice.click('.menu-item:has-text("Invite")')
+  const code = alice.locator('.share-code')
+  await code.waitFor()
+  const invite = await code.getAttribute('data-link')
+  await alice.keyboard.press('Escape')
+
+  bot = await startBot()
+  const tools = (await bot.listTools()).tools.map((t) => t.name)
+  check('the server offers the tools', ['join_space', 'read_messages', 'send_message', 'react', 'send_dm'].every((t) => tools.includes(t)), tools.join(', '))
+
+  const bad = await bot.callTool({ name: 'join_space', arguments: { invite: 'not a link' } })
+  check('a bad invite is a plain error', bad.isError === true && /not a Nook invite/.test(bad.content[0].text))
+  // A code nobody wrote under: the bot must not write first, or it would make an empty space.
+  const empty = await bot.callTool({ name: 'join_space', arguments: { invite: 'ABCD-EFGH-JKMN' } })
+  check('an unknown code joins nothing', empty.isError === true && /Found nothing/.test(empty.content[0].text), empty.content[0].text)
+
+  const joined = await use('join_space', { invite })
+  check('the bot joins by the invite', /Joined "Bot test" as Claude/.test(joined), joined)
+
+  const channels = await use('list_channels')
+  check('it lists the channels', channels.includes('#general'), channels)
+
+  const read = await use('read_messages', { channel: 'general' })
+  check('it reads what Alice wrote, under her name', /Alice: hello bot, are you there\?/.test(read), read)
+
+  const sent = await use('send_message', { channel: 'general', text: 'Hi Alice, Claude here 👋' })
+  const sentId = sent.match(/\[([0-9a-f]+)\]/)?.[1]
+  check('it sends, and gives the message id', !!sentId, sent)
+  check(
+    'Alice sees the message under the bot\'s name',
+    await poll(async () => (await lines(alice, 'Claude here')) === 1, 15_000),
+  )
+  check('with the name Claude', await poll(async () => (await alice.locator('.chat-name:has-text("Claude")').count()) > 0, 5000))
+
+  const aliceId = read.match(/\[([0-9a-f]+)\][^\n]*Alice: hello bot/)?.[1]
+  await use('react', { message_id: aliceId, emoji: '👍' })
+  check(
+    'a reaction from the bot shows on Alice\'s message',
+    await poll(async () => (await alice.locator('.chat-row:has-text("hello bot") .chat-react:has-text("👍")').count()) > 0, 15_000),
+  )
+
+  await alice.click(BOX)
+  await alice.keyboard.type('@Claude what is 2 + 2?')
+  await alice.keyboard.press('Enter')
+  check(
+    'the bot reads a new message that names it',
+    await poll(async () => /Alice: @Claude what is 2 \+ 2\?/.test(await use('read_messages', { limit: 5 })), 15_000),
+  )
+
+  await use('edit_message', { message_id: sentId, text: 'Hi Alice, Claude here. It is 4.' })
+  check('an edit shows for Alice', await poll(async () => (await lines(alice, 'It is 4.')) === 1, 15_000))
+
+  const members = await use('list_members')
+  check('it lists the people, the bot among them', members.includes('Alice') && members.includes('Claude (the bot)'), members)
+
+  const dm = await use('send_dm', { to: 'Alice', text: 'a word just for you' })
+  check('it sends a direct message', /Sent a direct message to Alice/.test(dm), dm)
+  const dms = await use('read_dms', { with: 'Alice' })
+  check('and reads it back, opened', dms.includes('a word just for you'), dms)
+
+  const other = await use('send_message', { text: 'this one goes away' })
+  const otherId = other.match(/\[([0-9a-f]+)\]/)?.[1]
+  await poll(async () => (await lines(alice, 'this one goes away')) === 1, 15_000)
+  await use('delete_message', { message_id: otherId })
+  check('a message the bot deletes goes for Alice', await poll(async () => (await lines(alice, 'this one goes away')) === 0, 15_000))
+
+  const notMine = await bot.callTool({ name: 'edit_message', arguments: { message_id: aliceId, text: 'changed' } })
+  check('it cannot edit what somebody else wrote', notMine.isError === true)
+
+  // A new start keeps the key, the name and the space.
+  await bot.close()
+  bot = await startBot()
+  const spaces = await use('list_spaces')
+  check('after a restart it is still in the space', spaces.includes('Bot test'), spaces)
+  const again = await use('read_messages', { limit: 10 })
+  check('and still reads it, its own messages too', again.includes('Claude: Hi Alice, Claude here. It is 4. (edited)'), again)
+  await use('send_message', { text: 'back after a restart' })
+  check('and still writes as the same member', await poll(async () => (await lines(alice, 'back after a restart')) === 1, 15_000))
+  const names = await alice.locator('.rail-list .person-name, .rail-list .truncate').allTextContents().catch(() => [])
+  check('the people list has one Claude, not two', names.filter((n) => n.trim().startsWith('Claude')).length <= 1, names.join(', '))
+
+  // A space with a password: the link says so, and the bot asks for it.
+  const bea = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
+  await bea.goto(APP_URL)
+  await bea.waitForSelector(HOME)
+  await makeSpace(bea, 'Locked room', { password: 'hunter22' })
+  await bea.waitForSelector(BOX)
+  await wait(1000)
+  await bea.click('.space-title-button')
+  await bea.click('.menu-item:has-text("Invite")')
+  await bea.locator('.share-code').waitFor()
+  const lockedInvite = await bea.locator('.share-code').getAttribute('data-link')
+  await bea.keyboard.press('Escape')
+  const asked = await bot.callTool({ name: 'join_space', arguments: { invite: lockedInvite } })
+  check('a space with a password asks for it', asked.isError === true && /password/.test(asked.content[0].text), asked.content[0].text)
+  const wrong = await bot.callTool({ name: 'join_space', arguments: { invite: lockedInvite, password: 'nope' } })
+  check('a wrong password joins nothing', wrong.isError === true && /Found nothing/.test(wrong.content[0].text))
+  const right = await use('join_space', { invite: lockedInvite, password: 'hunter22' })
+  check('the right one joins', /Joined "Locked room"/.test(right), right)
+  const two = await use('list_spaces')
+  check('the bot is in both spaces now', two.includes('Bot test') && two.includes('Locked room'), two)
+  const unnamed = await bot.callTool({ name: 'read_messages', arguments: {} })
+  check('with two spaces, a call must name one', unnamed.isError === true && /Name the space/.test(unnamed.content[0].text))
+  await use('send_message', { space: 'Locked room', text: 'inside the locked room' })
+  check('it writes in the one it names', await poll(async () => (await lines(bea, 'inside the locked room')) === 1, 15_000))
+} catch (err) {
+  stoppedEarly(err)
+} finally {
+  await bot?.close().catch(() => null)
+  await browser.close()
+  try {
+    process.kill(-vite.pid, 'SIGTERM')
+  } catch {
+    vite.kill()
+  }
+  server.child.kill()
+  rmSync(home, { recursive: true, force: true })
+}
+
+finish()

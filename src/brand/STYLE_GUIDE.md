@@ -1,6 +1,6 @@
 # Nook
 
-A cozy corner to talk. Nook is a messenger with a small, friendly ghost at its heart: warm cream and near-black charcoal surfaces, one ember hot spot per screen, and a mascot that floats, blinks and types along with you.
+A cozy corner to talk. Nook is a messenger with a small, friendly ghost at its heart: warm cream and near-black charcoal surfaces, round friendly shapes, a colour for every person and space, ember wherever you are, and a mascot that floats, blinks and types along with you.
 
 This system covers light and dark themes, the bubble-ghost logo, the icon set, the ghost's motion vocabulary, and the core chat components (message rows, composer, typing indicator, list rows, buttons).
 
@@ -41,10 +41,10 @@ Two themes, same token names. Everything is semantic: build with `surface-*`, `t
 - **Light** is cream (`surface-0` #FDF6F3) with ink (#191412) type and ghost.
 - **Dark** is near-black charcoal (`surface-0` #100C0B) with a cream ghost. `brand` and `on-brand` **swap** between themes, so a ghost drawn with `brand`/`on-brand` is always the highest-contrast shape on screen.
 - **Neutrals carry ember's hue.** Every surface, border, text and ink token sits at ember's OKLCH hue (42°) with a low chroma (0.002–0.016), so greys, lines and shadows all read as one warm family. A new neutral takes the same hue; never add a cool or pure grey.
-- **Ember** (`accent` #FF8A5B) is the one hot spot: the ghost's cheeks, the send button, unread badges, a message that names you. One accent element per region. Ember is a fill: text on it is always `on-accent` (ink, 7:1). When ember must be text or a link, use `accent-text`.
+- **Ember** (`accent` #FF8A5B) marks where you are and what you do: the channel and the settings tab you are in, the main button, switches that are on, the send button, the ghost's cheeks and a message that names you. Ember is a fill: text on it is always `on-accent` (ink, 7:1). When ember must be text or a link, use `accent-text`.
 - **Messages** sit straight on `surface-0` in `text-primary`, yours and theirs alike. A hovered message takes a 6% `text-primary` wash. A message that names you takes a 70% `accent-soft` wash and a 2px `accent` bar on its left edge.
-- **Panes:** the channel rail and the member list run from top to bottom, flush to the window's edges, in `surface-1` with a `border` line between them and the conversation. The conversation is the page itself, on `surface-0`.
-- **Faces:** a person or a space with no picture gets a tint of its own: a hue from a hash of its id (`--hue`), mixed into `surface-1` for the fill and into `text-primary` for the letters, so it works in both themes.
+- **Panes:** on a wide window a bar of round space faces runs down the far left, on `surface-bar`. The channel rail and the member list run from top to bottom, flush to the window's edges, on the warm `surface-rail`, with no line: the conversation is the lighter page between them, on `surface-0`. The call and your own card sit at the foot of the channels as round `surface-1` cards.
+- **Faces:** a person or a space with no picture gets a tint of its own: a hue from a hash of its id (`--hue`), mixed into `surface-1` for the fill and into `text-primary` for the letters, so it works in both themes. A person's name, over their messages and in the member list, takes the same hue as text (OKLCH lightness 0.47 in light, 0.8 in dark). A level's own colour wins over it.
 - **Status:** `online`, `danger`, `warning` are always paired with an icon or label. The presence dot also has a surface-coloured ring so it reads as a shape.
 - **Contrast:** text must be 4.5:1+ on `surface-0`, `surface-1` and `surface-2` in both themes; `border-strong`, `focus-ring` and icons are 3:1+. `border` is decorative only. In light, `online` and `warning` fall just short on `surface-2`, so as text they take a little `text-primary` (88% and 94% of the token). A level colour picked by a space takes 45% of its colour and 55% `text-primary` as text in light, and stays as it is in dark.
 
@@ -62,8 +62,8 @@ All three are Google Fonts. In Next.js load them with `next/font/google` and map
 ## Space, shape, depth
 
 - 4px grid: `space-1` 4 through `space-8` 64. Mobile gutter `space-4`, desktop `space-6`. Messages from the same sender stack with 4px between them; a new sender or a 5-minute gap starts a new group (`space-4` above).
-- Corners are small and even: cards `radius-lg` 8, sheets and dialogs `radius-xl` 10, fields and the composer `radius-md` 6, buttons and rows `radius-sm` 5, inline code and mention chips `radius-xs` 3. Panes have no corners: they meet the window's edges. Avatars and presence dots stay circles.
-- **Nested corners:** with corners this small, a row or a menu item inside a pane or a menu takes `radius-sm` or `radius-xs`, whatever the gap.
+- Corners are soft and round: cards `radius-lg` 16, sheets and dialogs `radius-xl` 20, fields `radius-md` 14, buttons and rows `radius-sm` 10, inline code `radius-xs` 6. Reactions, tags and counts are pills. The composer is a round box, 26px. Panes have no corners: they meet the window's edges. Avatars, presence dots and the faces in the space bar stay circles; the space you are in becomes a rounded square.
+- **Nested corners:** a row or a menu item inside a pane or a menu takes `radius-sm` or `radius-xs`.
 - Depth is quiet: `shadow-1` for the composer, `shadow-2` for sheets, menus and the message actions bar. No other shadows, no glassmorphism, no gradients.
 
 ## Iconography
@@ -96,10 +96,10 @@ The ghost is Nook's only character and carries almost all of the app's personali
 
 - **Messages:** rows, all on the left, as Discord lays them out. The first of a group has a 40px face in a 72px gutter and a head: the name in `text-primary` 15/20 at 600 (or the level colour), then the time in `text-caption`/`text-muted`. The rest of the group sit under it with no face; their time shows in the gutter on hover, at 11px. "(edited)" follows the words in `text-muted`. Replies show what they answer over the words, behind a 2px `border-strong` line. Reactions are pills under the words. The actions bar (pin, react, reply, thread, edit, delete) floats at the top right of the row on hover, on `surface-1` with `shadow-2`.
 - **Typing indicator:** 32px typing ghost + "Maya is typing" in `text-secondary`, above the composer, where the next message will appear. `role="status"`, `aria-live="polite"`.
-- **Composer:** pill on `surface-1` with `shadow-1`; attach and emoji as quiet icon buttons; send is an ember circle with an ink icon, shown only when there's text (mic otherwise).
+- **Composer:** a round box on `surface-1` with a 2px `surface-2` edge that turns ember while you type; round buttons, attach on `surface-2`; send is an ember circle with an ink icon, shown only when there's text (mic otherwise).
 - **Pinned messages:** a short card per message: face, name, day and time, then up to 3 lines of the words and a line for what came with it ("a video", "2 pictures", a file name). Nothing plays in the card; a click goes to the message.
 - **Chat list row:** 44px avatar (initial on its own tint, presence dot), name in `text-heading`, preview in `text-body-sm` / `text-secondary`, time in `text-caption`, unread count as an ember badge.
-- **Buttons:** 44px tall pills. Primary = `brand`, accent = ember (one per screen, usually the main CTA on onboarding), secondary = `border-strong` outline, quiet = text only, danger = `danger` outline. Focus: 2px `focus-ring`, 2px offset.
+- **Buttons:** 44px tall pills. Primary = ember with `on-accent` ink, secondary = `border-strong` outline, quiet = text only, danger = `danger` outline. Focus: 2px `focus-ring`, 2px offset.
 
 ## Accessibility
 

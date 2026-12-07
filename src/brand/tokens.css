@@ -4,9 +4,11 @@
 :root,
 [data-theme="light"] {
   color-scheme: light;
-  --surface-0: #FDF6F3;
+  --surface-0: #FFFBF8;
   --surface-1: #FFFEFD;
   --surface-2: #F6EBE7;
+  --surface-rail: #FBEFE9;
+  --surface-bar: #F4E4DC;
   --border: #ECDFDA;
   --border-strong: #8F837E;
   --text-primary: #191412;
@@ -32,6 +34,8 @@
   --surface-0: #100C0B;
   --surface-1: #1F1917;
   --surface-2: #2E2623;
+  --surface-rail: #181311;
+  --surface-bar: #0B0807;
   --border: #3D3430;
   --border-strong: #736965;
   --text-primary: #F8EDE9;
@@ -58,6 +62,8 @@
     --surface-0: #100C0B;
     --surface-1: #1F1917;
     --surface-2: #2E2623;
+  --surface-rail: #181311;
+  --surface-bar: #0B0807;
     --border: #3D3430;
     --border-strong: #736965;
     --text-primary: #F8EDE9;
@@ -88,11 +94,11 @@
   --space-6: 32px;
   --space-7: 48px;
   --space-8: 64px;
-  --radius-xs: 3px;
-  --radius-sm: 5px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
   --radius-pill: 999px;
   --font-display: "Bricolage Grotesque", "DM Sans", system-ui, sans-serif;
   --font-sans: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
