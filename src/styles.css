@@ -4116,6 +4116,8 @@ input[type="text"].space-search {
 }
 
 .chat-panel {
+  /* The widest the messages and the box get. */
+  --chat-column: 960px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -4559,7 +4561,7 @@ input[type="text"].space-search {
   color: var(--fg-faint);
 }
 
-/* The box ends level with the bottom of the panes beside it. */
+/* The box sits in from the sides; off a phone it gets room under it too (below). */
 .chat-compose {
   flex: 0 0 auto;
   padding: 0 16px;
@@ -4567,6 +4569,28 @@ input[type="text"].space-search {
 
 .chat-compose.stack.tight {
   gap: 6px;
+}
+
+/* On a wide screen the messages and the box keep to one column in the middle, so a line stays
+   short enough to read. The log keeps its full width, so its scroll bar stays at the edge. Under
+   the column width, each max() gives the old padding. */
+.chat-log {
+  padding-inline: max(0px, calc((100% - var(--chat-column)) / 2));
+}
+
+.chat-head {
+  padding-inline: max(12px, calc((100% - var(--chat-column)) / 2 + 12px));
+}
+
+.chat-compose {
+  padding-inline: max(16px, calc((100% - var(--chat-column)) / 2 + 16px));
+}
+
+/* Room under the box, off a phone: there the shell already keeps clear of the home bar. */
+@media (min-width: 781px) {
+  .chat-compose {
+    padding-bottom: 16px;
+  }
 }
 
 /* The composer: a rounded box on surface-1. Attach and emoji are quiet; send is an ember square. */
@@ -6120,7 +6144,7 @@ input[type="range"].vp-volume {
 /* button.to-bottom, not .to-bottom: button.icon-only would narrow it into an oval. */
 button.to-bottom {
   position: absolute;
-  right: 20px;
+  right: max(20px, calc((100% - var(--chat-column)) / 2 + 20px));
   bottom: 12px;
   z-index: 5;
   width: 44px;

@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-07-2',
+    title: 'Easier to read on a big screen',
+    items: [
+      'On a wide screen, the messages and the message box stay in a column in the middle, so lines stay easy to read.',
+      'The message box has a little room under it.',
+    ],
+  },
+  {
     id: '2026-12-07',
     title: 'No more echo when you share your screen',
     items: [
