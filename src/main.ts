@@ -21,7 +21,7 @@ import { watchPlaying } from './net/playing'
 import { SOUND_HELD } from './net/unlock'
 import { watchForDesktopUpdates, watchForUpdates } from './net/updates'
 import { warmEmoji } from './ui/emoji'
-import { clearLink, deriveRoom, readLink, setLinkSecret } from './room'
+import { clearLink, deriveRoom, readLink, readMessageLink, setLinkSecret } from './room'
 import { spaces } from './space/registry'
 import { filesFor, type SpaceMaking, type SpaceRuntime } from './space/runtime'
 import { nameChosen, shortKey } from './store/identity'
@@ -342,9 +342,11 @@ interface NotificationTarget {
   room: string
   ch?: string
   dm?: string
+  /** A message, from a message link. */
+  m?: string
 }
 
-/** A notification opened with Nook closed: the service worker puts where it was for in the address. */
+/** A notification or a message link opened with Nook closed: the address says where to go. */
 function notificationTarget(): NotificationTarget | null {
   const query = new URLSearchParams(window.location.search)
   const room = query.get('room') ?? ''
@@ -352,17 +354,41 @@ function notificationTarget(): NotificationTarget | null {
   history.replaceState(null, '', window.location.pathname + window.location.hash)
   const ch = cleanChannel(query.get('ch') ?? '')
   const dm = query.get('dm') ?? ''
-  return { room, ch: ch || undefined, dm: /^[0-9a-f]{64}$/.test(dm) ? dm : undefined }
+  const m = query.get('m') ?? ''
+  return {
+    room,
+    ch: ch || undefined,
+    dm: /^[0-9a-f]{64}$/.test(dm) ? dm : undefined,
+    m: /^[\w-]{1,128}$/.test(m) ? m : undefined,
+  }
 }
 
-/** The space and channel, or the direct message, a notification was about. */
+/** The space and channel, the direct message, or the message, a notification or a link was about. */
 async function openFromNotification(target: NotificationTarget): Promise<void> {
   const space = spaces.get(target.room)
-  if (!space) return showHome()
+  if (!space) {
+    if (target.m) toast('That link is to a space you are not in.', 'warn')
+    return showHome()
+  }
   if (target.dm) return showHome({ room: space.room.id, key: target.dm })
   if (!(active instanceof SpaceView && active.space === space)) openSpace(space)
   if (target.ch) active?.openChannelNamed?.(target.ch)
+  if (target.m && active instanceof SpaceView) active.openMessage(target.m)
 }
+
+// A message link clicked in Nook opens here, not in another tab.
+document.addEventListener(
+  'click',
+  (ev) => {
+    const a = (ev.target as Element | null)?.closest?.('a[href]')
+    if (!(a instanceof HTMLAnchorElement) || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return
+    const target = readMessageLink(a.href)
+    if (!target || !spaces.get(target.room)) return
+    ev.preventDefault()
+    void openFromNotification(target)
+  },
+  true,
+)
 
 // A notification clicked while a Nook window is open: the service worker hands it over.
 navigator.serviceWorker?.addEventListener('message', (ev: MessageEvent) => {

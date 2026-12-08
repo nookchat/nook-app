@@ -322,6 +322,8 @@ export class ChatPanel {
   canRelocate = false
   /** The channels a message may go to: not its own, and only ones its writer may enter. */
   relocateTargets: ((m: Message) => { name: string; label: string }[]) | null = null
+  /** A link to a message, to paste anywhere. Null where there is none, as in a direct message. */
+  linkFor: ((m: Message) => string) | null = null
   /** A picture a webhook names, through the space's server. '' when there is no way to show it. */
   pictureFor: ((url: string) => string) | null = null
   /** Who is here now, and the dot each shows, for the list that @ opens. Whoever is missing is offline. */
@@ -2461,6 +2463,14 @@ export class ChatPanel {
         run: () => {
           navigator.clipboard.writeText(m.text).catch(() => toast('Could not copy that.', 'warn'))
         },
+      })
+    }
+    const link = this.directWith ? '' : this.linkFor?.(m) ?? ''
+    if (link) {
+      items.push({
+        label: 'Copy message link',
+        lead: lead('link'),
+        run: () => void copyText(link).then((ok) => toast(ok ? 'Link copied.' : 'Could not copy it.', ok ? 'info' : 'warn')),
       })
     }
     const targets =

@@ -9,7 +9,7 @@ import { PLAYING_CHANGED, cleanGameName, cleanSteamId, playingNow, type Playing 
 import { LOUDEST, mutedFor, setMutedFor, setVolumeFor, volumeFor, VOLUMES_CHANGED } from '../net/volume'
 import { changeMic, cleanVoice, micSettings, MIC_CHANGED, VOICES, type VoiceId } from '../net/mic'
 import { gifs as serverGifs, preview, serverHasGifs } from '../net/server-api'
-import { formatSecret, newPass, roomLink, setLinkSecret, type Room } from '../room'
+import { formatSecret, messageLink, newPass, roomLink, setLinkSecret, type Room } from '../room'
 import { HostPeer } from '../rtc/host-peer'
 import { ViewerPeer } from '../rtc/viewer-peer'
 import type { StatsSnapshot } from '../rtc/stats'
@@ -118,6 +118,8 @@ const STATS_MS = 2000
 const QUALITY_TELL_MS = 10_000
 /** After the history is in, how long a remembered channel may still turn up. */
 const RESUME_GIVE_UP_MS = 5000
+/** How long a message link waits for its message to come in with the history. */
+const MESSAGE_LINK_WAIT_MS = 8000
 const SOUND_EVERY_MS = 120
 /** How long the ring shows when the length of the sound is not known here. */
 const SOUND_RING_S = 1.5
@@ -1911,6 +1913,7 @@ export class SpaceView {
     this.chatPanel.canPin = chat.can('pin')
     this.chatPanel.canDelete = chat.can('delete')
     this.chatPanel.canRelocate = chat.can('relocate')
+    this.chatPanel.linkFor = (m) => messageLink(this.space.room.id, m.id)
     this.chatPanel.relocateTargets = (m) =>
       chat.channelInfo().filter((c) => c.name !== m.channel && chat.mayEnter(m.author, c.name))
     this.chatPanel.personMenu = (key) => {
@@ -4737,6 +4740,21 @@ export class SpaceView {
     this.draw()
     // History that never lists it: the channel is gone, and general it is.
     void this.space.ready.then(() => window.setTimeout(() => (this.wantChannel = null), RESUME_GIVE_UP_MS))
+  }
+
+  /** For a message link: the message in its channel or thread, lit. Only one in a channel you may see. */
+  openMessage(id: string): void {
+    const started = Date.now()
+    const look = (): void => {
+      const chat = this.chat
+      const m = chat?.log.messages().find((x) => x.id === id)
+      if (chat && m && chat.channels().includes(m.channel)) return this.goTo(m)
+      if (this.stopped) return
+      // History can come in a little after the space is ready.
+      if (Date.now() - started < MESSAGE_LINK_WAIT_MS) return void window.setTimeout(look, 300)
+      toast('That message is not here. It may be deleted, or in a channel you cannot see.', 'warn')
+    }
+    void this.space.ready.then(look)
   }
 
   /** For a notification's click. Only a channel you may see. */

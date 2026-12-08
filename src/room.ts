@@ -129,6 +129,26 @@ export function shareBase(): string {
   return `${HOME_HOST.test(host) ? HOME : origin}${pathname}`
 }
 
+/** A link to one message. It carries no invite: it opens only for somebody already in the space. */
+export function messageLink(room: string, id: string): string {
+  return `${shareBase()}?room=${room}&m=${encodeURIComponent(id)}`
+}
+
+/** The space and message a link to a message names, or null when the address is not one of Nook's. */
+export function readMessageLink(href: string): { room: string; m: string } | null {
+  let url: URL
+  try {
+    url = new URL(href)
+  } catch {
+    return null
+  }
+  const room = url.searchParams.get('room') ?? ''
+  const m = url.searchParams.get('m') ?? ''
+  if (!/^[0-9a-f]{32}$/.test(room) || !/^[\w-]{1,128}$/.test(m)) return null
+  const ours = HOME_HOST.test(url.host) || `${url.origin}${url.pathname}` === shareBase()
+  return ours ? { room, m } : null
+}
+
 export function roomLink(secret: string, locked = false, server = '', pass = ''): string {
   return `${shareBase()}#${linkTail(secret, locked, server, pass)}`
 }

@@ -17,6 +17,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-08-6',
+    title: 'Links to messages',
+    items: [
+      'Right click a message and pick Copy message link to share it anywhere. Whoever is in the space opens it right at that message.',
+    ],
+  },
+  {
     id: '2026-12-08-5',
     title: 'Sharper screen shares',
     items: [
