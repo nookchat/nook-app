@@ -17,6 +17,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-08-3',
+    title: 'Name your bot, and a search that starts somewhere',
+    items: [
+      'Your bot\'s profile has Rename. Everybody sees the new name, on its old messages too.',
+      'Search opens on All, with the latest messages, so there is something to look at before you type.',
+      'from: takes a whole name, spaces and all, and shows it as a tag, as a mention does.',
+    ],
+  },
+  {
     id: '2026-12-08-2',
     title: 'Bots look like bots',
     items: [

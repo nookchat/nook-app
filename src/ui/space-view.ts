@@ -78,6 +78,7 @@ import { imageLinks } from '../pictures'
 import { clear, copyText, fmtKbps, h, keyed, onPress, roleInk, type KeyedRow } from './dom'
 import { forHowLong } from './game-card'
 import { profileCard } from './profile-card'
+import { emojiField, type FieldMark } from './twemoji'
 import { marquee } from './marquee'
 import { ghost } from './ghost'
 import { icon, type IconName } from './icons'
@@ -167,8 +168,21 @@ interface LiveStream {
 interface SearchQuery {
   words: string
   from: string
+  /** The person from: names, when it names somebody in full. */
+  fromKey: string
   in: string
   has: string
+}
+
+/** A from:, in: or has: in the search box, and where it is. */
+interface SearchFilter {
+  key: 'from' | 'in' | 'has'
+  at: number
+  /** Where its value starts, and the value as typed. */
+  valueAt: number
+  value: string
+  /** For from:, the person it names in full, or ''. */
+  who: string
 }
 
 /** What a search can keep to, by the chips over its results or by has: in the box. */
@@ -286,17 +300,58 @@ function dropOtherDeviceRows(rows: Map<string, PersonRow>, myName: string): void
   }
 }
 
-function parseSearch(raw: string): SearchQuery {
-  const filters = { from: '', in: '', has: '' }
+/**
+ * Reads the search box: its filters and its other words. A from: takes a whole name, spaces and
+ * all, when it is somebody's: from:Jin Yang is one filter, not from:Jin and the word yang.
+ */
+function readSearch(raw: string, people: Map<string, string>): { filters: SearchFilter[]; words: string[] } {
+  const filters: SearchFilter[] = []
   const words: string[] = []
-  for (const part of raw.split(/\s+/)) {
-    const at = part.indexOf(':')
-    const key = at === -1 ? '' : part.slice(0, at).toLowerCase()
-    const value = at === -1 ? '' : part.slice(at + 1).toLowerCase()
-    if (value && (key === 'from' || key === 'in' || key === 'has')) filters[key] = value
-    else words.push(part.toLowerCase())
+  let i = 0
+  while (i < raw.length) {
+    if (/\s/.test(raw[i])) {
+      i += 1
+      continue
+    }
+    const rest = raw.slice(i)
+    const head = /^(from|in|has):/i.exec(rest)
+    if (!head) {
+      const word = /^\S+/.exec(rest)![0]
+      words.push(word.toLowerCase())
+      i += word.length
+      continue
+    }
+    const key = head[1].toLowerCase() as SearchFilter['key']
+    const valueAt = i + head[0].length
+    const after = raw.slice(valueAt)
+    let value = ''
+    let who = ''
+    if (key === 'from') {
+      const lower = after.toLowerCase()
+      for (const [person, name] of people) {
+        const n = name.toLowerCase()
+        if (!n || n.length <= value.length || !lower.startsWith(n)) continue
+        if (after.length > n.length && !/\s/.test(after[n.length])) continue
+        value = after.slice(0, n.length)
+        who = person
+      }
+    }
+    if (!value) value = /^\S*/.exec(after)![0]
+    if (value) filters.push({ key, at: i, valueAt, value, who })
+    i = valueAt + value.length
   }
-  return { ...filters, words: words.join(' ') }
+  return { filters, words }
+}
+
+function parseSearch(raw: string, people: Map<string, string>): SearchQuery {
+  const q: SearchQuery = { from: '', fromKey: '', in: '', has: '', words: '' }
+  const { filters, words } = readSearch(raw, people)
+  for (const f of filters) {
+    q[f.key] = f.value.toLowerCase()
+    if (f.key === 'from') q.fromKey = f.who
+  }
+  q.words = words.join(' ')
+  return q
 }
 
 function gifCell(g: Gif): HTMLVideoElement | HTMLImageElement {
@@ -463,9 +518,17 @@ export class SpaceView {
   private readonly searchAway = (ev: PointerEvent): void => {
     const at = ev.target as Node
     if (this.searchWrap.contains(at) || this.searchNames?.contains(at)) return
-    this.searchResults.classList.add('hidden')
-    window.removeEventListener('pointerdown', this.searchAway, true)
+    if (!this.searchInput.value.trim()) {
+      this.closeSearch()
+      return
+    }
+    this.searchShown = false
+    this.renderSearch()
   }
+  /** Whether the results show: from the search opening until a press outside or a pick. */
+  private searchShown = false
+  /** When the pointer last went down in the search: the box's blur then is not leaving it. */
+  private searchPressAt = 0
   private pinsButton!: HTMLButtonElement
   private channelsButton!: HTMLButtonElement
   private peopleButton!: HTMLButtonElement
@@ -1601,14 +1664,14 @@ export class SpaceView {
     const raw = this.searchInput.value.trim()
     clear(this.searchResults)
     const asking = raw.length > 0 || this.searchKind !== 'all'
-    const shown = asking || document.activeElement === this.searchInput
+    const shown = this.searchShown
     this.searchResults.classList.toggle('hidden', !shown)
     if (shown) window.addEventListener('pointerdown', this.searchAway, true)
     else window.removeEventListener('pointerdown', this.searchAway, true)
     const chat = this.chat
     if (!shown || !chat) return
 
-    const q = parseSearch(raw)
+    const q = parseSearch(raw, this.everybody())
     const chips = h('div', { class: 'search-kinds', role: 'radiogroup', ariaLabel: 'Show' })
     for (const [kind, label] of SEARCH_KINDS) {
       const on = this.searchKind === kind
@@ -1629,15 +1692,17 @@ export class SpaceView {
       chips.append(chip)
     }
     this.searchResults.append(chips)
+
+    // With nothing asked yet, the newest messages, as the place to start.
+    const hits = this.searchHits(chat, q, chat.log.names())
     if (!asking) {
       this.searchResults.append(
-        h('div', { class: 'search-note tiny faint', text: 'Type words to look for. from:alice, in:general and has:file narrow it down.' }),
+        h('div', {
+          class: 'search-note tiny faint',
+          text: hits.length ? 'Latest messages. Type to search, or narrow it with from:, in: or has:.' : 'Nothing has been said here yet.',
+        }),
       )
-      return
-    }
-
-    const hits = this.searchHits(chat, q, chat.log.names())
-    if (hits.length === 0) {
+    } else if (hits.length === 0) {
       this.searchResults.append(
         h('div', { class: 'search-note tiny faint', text: 'Nothing matches that.' }),
         h('div', {
@@ -1647,12 +1712,14 @@ export class SpaceView {
       )
       return
     }
-    this.searchResults.append(
-      h('div', {
-        class: 'search-note tiny faint',
-        text: `${hits.length}${hits.length === SEARCH_LIMIT ? '+' : ''} in this space`,
-      }),
-    )
+    if (asking) {
+      this.searchResults.append(
+        h('div', {
+          class: 'search-note tiny faint',
+          text: `${hits.length}${hits.length === SEARCH_LIMIT ? '+' : ''} in this space`,
+        }),
+      )
+    }
     const labels = new Map(chat.channelInfo().map((c) => [c.name, c.label]))
     for (const m of hits) {
       const where = `#${labels.get(m.channel) || m.channel}${m.inThread ? ' · thread' : ''}`
@@ -1666,7 +1733,9 @@ export class SpaceView {
       .messages()
       .filter((m) => {
         if (q.words && !m.text.toLowerCase().includes(q.words)) return false
-        if (q.from) {
+        if (q.fromKey) {
+          if (m.author !== q.fromKey) return false
+        } else if (q.from) {
           const who = (names.get(m.author) ?? '').toLowerCase()
           if (!who.startsWith(q.from) && !m.author.startsWith(q.from)) return false
         }
@@ -1694,6 +1763,7 @@ export class SpaceView {
   private closeSearch(): void {
     this.searchInput.value = ''
     this.searchKind = 'all'
+    this.searchShown = false
     this.searchResults.classList.add('hidden')
     window.removeEventListener('pointerdown', this.searchAway, true)
     clear(this.searchResults)
@@ -1704,9 +1774,9 @@ export class SpaceView {
   private suggestSearchNames(): void {
     const input = this.searchInput
     const caret = input.selectionStart ?? input.value.length
-    const word = /\S*$/.exec(input.value.slice(0, caret))?.[0] ?? ''
-    const asked = /^from:(.*)$/i.exec(word)
-    if (!asked) {
+    // What follows the last from: up to the caret, spaces and all, for a name like Jin Yang.
+    const asked = /(?:^|\s)from:([^:]*)$/i.exec(input.value.slice(0, caret))
+    if (!asked || this.everybody().size === 0) {
       this.closeSearchNames()
       return
     }
@@ -1769,9 +1839,11 @@ export class SpaceView {
     const input = this.searchInput
     const caret = input.selectionStart ?? input.value.length
     const head = input.value.slice(0, caret)
-    const start = head.length - (/\S*$/.exec(head)?.[0].length ?? 0)
+    // From the from: being typed, which may have spaces in it already.
+    const asked = /(?:^|\s)(from:[^:]*)$/i.exec(head)
+    const start = asked ? head.length - asked[1].length : head.length - (/\S*$/.exec(head)?.[0].length ?? 0)
     const tail = input.value.slice(caret)
-    const insert = `from:${who.split(' ')[0]}${tail.startsWith(' ') ? '' : ' '}`
+    const insert = `from:${who}${tail.startsWith(' ') ? '' : ' '}`
     input.value = input.value.slice(0, start) + insert + tail
     const at = start + insert.length
     input.setSelectionRange(at, at)
@@ -2630,31 +2702,45 @@ export class SpaceView {
       title: 'Words to look for, and from: in: has: to narrow it down',
       on: {
         input: () => {
+          this.searchShown = true
           this.renderSearch()
           this.suggestSearchNames()
+        },
+        click: () => {
+          if (this.searchShown) return
+          this.searchShown = true
+          this.renderSearch()
         },
         keydown: (ev) => {
           if (this.onSearchKey(ev as KeyboardEvent)) return
           if ((ev as KeyboardEvent).key === 'Escape') this.closeSearch()
         },
         focus: () => {
+          // A search that opens starts at All, with the newest messages in it.
+          if (!this.searchWrap.classList.contains('open')) this.searchKind = 'all'
           this.searchWrap.classList.add('open')
+          this.searchShown = true
           this.renderSearch()
         },
         blur: () => {
           this.closeSearchNames()
           window.setTimeout(() => {
-            // A chip still picked keeps the search open, as words in the box do.
-            if (!this.searchInput.value && this.searchKind === 'all' && document.activeElement !== this.searchInput) {
-              this.searchWrap.classList.remove('open')
-              this.renderSearch()
-            }
+            // A press in the results is not leaving the search: a press outside closes it (searchAway).
+            if (Date.now() - this.searchPressAt < 600 || this.searchWrap.contains(document.activeElement)) return
+            if (!this.searchInput.value.trim()) this.closeSearch()
           }, 150)
         },
       },
     })
     this.searchResults = h('div', { class: 'search-results hidden' })
-    const searchBox = h('label', { class: 'search-box' }, [icon('search', 16), this.searchInput])
+    // A from: that names somebody shows their name as a tag, as a mention does in a message.
+    const marks = (text: string): FieldMark[] =>
+      text.includes(':')
+        ? readSearch(text, this.everybody())
+            .filters.filter((f) => f.key === 'from' && f.who)
+            .map((f) => ({ at: f.valueAt, length: f.value.length, colour: this.chat?.levelOf(f.who).colour ?? '' }))
+        : []
+    const searchBox = h('label', { class: 'search-box' }, [icon('search', 16), emojiField(this.searchInput, marks)])
     const searchToggle = h(
       'button',
       {
@@ -2665,7 +2751,9 @@ export class SpaceView {
       },
       [icon('search', 20)],
     )
-    return h('div', { class: 'search-wrap' }, [searchToggle, searchBox, this.searchResults])
+    const wrap = h('div', { class: 'search-wrap' }, [searchToggle, searchBox, this.searchResults])
+    wrap.addEventListener('pointerdown', () => (this.searchPressAt = Date.now()), true)
+    return wrap
   }
 
   private togglePeople(): void {
@@ -3007,6 +3095,7 @@ export class SpaceView {
   }
 
   private openSearchBox(): void {
+    if (!this.searchWrap.classList.contains('open')) this.searchKind = 'all'
     this.searchWrap.classList.add('open')
     this.searchInput.focus()
     this.searchInput.select()
@@ -4005,6 +4094,7 @@ export class SpaceView {
         : undefined,
       bot: bot ? { kind: bot.kind, yours } : null,
       changePicture: yours ? () => this.pickBotPicture(key) : undefined,
+      rename: yours ? () => void this.renameBot(key, chat.nameOf(key)) : undefined,
       removePicture: yours && picture ? () => void this.setBotPicture(key, '') : undefined,
     })
     openMenu(anchor, [{ custom: card }], { className: 'profile-pop', beside: side })
@@ -4031,12 +4121,25 @@ export class SpaceView {
   /** Gives your bot its picture in every open space where it says it is yours, as your own picture goes everywhere. */
   private async setBotPicture(bot: string, picture: string): Promise<void> {
     closeMenu()
+    await Promise.all(this.chatsWithMyBot(bot).map((chat) => chat.setBotPicture(bot, picture)))
+  }
+
+  /** A new name for your bot, in every open space where it says it is yours. */
+  private async renameBot(bot: string, was: string): Promise<void> {
+    closeMenu()
+    const answer = await ask('Rename the bot', { value: was, ok: 'Rename', about: 'Everybody sees the new name, on its old messages too.' })
+    const name = cleanName(answer ?? '')
+    if (!name || name === was) return
+    await Promise.all(this.chatsWithMyBot(bot).map((chat) => chat.renameBot(bot, name)))
+  }
+
+  private chatsWithMyBot(bot: string): RoomChat[] {
     const chats = spaces
       .all()
       .map((space) => space.chat)
-      .filter((chat) => !!chat && chat.log.bots().get(bot)?.owner === chat.me)
+      .filter((chat): chat is RoomChat => !!chat && chat.log.bots().get(bot)?.owner === chat.me)
     if (this.chat && !chats.includes(this.chat)) chats.push(this.chat)
-    await Promise.all(chats.map((chat) => chat.setBotPicture(bot, picture)))
+    return chats
   }
 
   /** Right click on my own row: just the voice changer today, nested so more can join it later. */

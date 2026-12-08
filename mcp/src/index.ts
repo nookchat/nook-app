@@ -46,6 +46,17 @@ function spaceFor(note: SpaceNote): Promise<BotSpace> {
   return held
 }
 
+/**
+ * The name a space knows the bot by, when it is not the one the bot keeps: its owner renamed it in
+ * Nook. The bot takes that name, so it does not write its old one back.
+ */
+function adoptName(space: BotSpace): void {
+  const known = space.chat.log.nameFromOwner(space.chat.me)
+  if (!known || known === myName) return
+  myName = known
+  saveName(known)
+}
+
 /** A space the bot joined, by its name, its room id or its code. With one space, none needs naming. */
 async function findSpace(ref?: string): Promise<BotSpace> {
   const notes = loadSpaces()
@@ -65,6 +76,7 @@ async function findSpace(ref?: string): Promise<BotSpace> {
   if (!note) throw new Error(`No space called "${ref}". The bot is in: ${notes.map((n) => n.title || n.room).join(', ')}.`)
   const space = await spaceFor(note)
   await space.sync()
+  adoptName(space)
   // Keep the name fresh for the next look-up by name.
   const title = space.chat.spaceName()
   if (title && title !== note.title) saveSpaces(loadSpaces().map((n) => (n.room === note.room ? { ...n, title } : n)))

@@ -106,7 +106,7 @@ export const REDRAW_FIELD = 'nook:redraw-field'
  * A text box with a copy behind it that draws what the box cannot: emoji as Twemoji pictures,
  * and each mark as a tag. The box's own text goes clear only while the copy has something to draw.
  */
-export function emojiField(field: HTMLTextAreaElement, marks: (text: string) => FieldMark[] = () => []): HTMLElement {
+export function emojiField(field: HTMLTextAreaElement | HTMLInputElement, marks: (text: string) => FieldMark[] = () => []): HTMLElement {
   const mirror = document.createElement('div')
   mirror.className = 'emoji-mirror'
   mirror.setAttribute('aria-hidden', 'true')
@@ -119,8 +119,11 @@ export function emojiField(field: HTMLTextAreaElement, marks: (text: string) => 
     // A copy with nothing to draw need not line up: measured, it laid out the page at each key.
     if (!field.classList.contains('mirrored')) return
     // The box's scroll bar takes width, so the copy wraps where the box does.
-    mirror.style.right = `${field.offsetWidth - field.clientWidth}px`
+    // A one-line box has no scroll bar, and its clientWidth leaves out its padding: it needs none of this.
+    if (field instanceof HTMLTextAreaElement) mirror.style.right = `${field.offsetWidth - field.clientWidth}px`
     mirror.scrollTop = field.scrollTop
+    // A one-line box scrolls sideways as the caret goes past its end.
+    mirror.scrollLeft = field.scrollLeft
   }
   /** The text as it reads: emoji as pictures where there are any, else the words. */
   const words = (text: string): Node[] => (MAYBE.test(text) && emojiNodes(text, 'twemoji-glyph')) || [document.createTextNode(text)]
@@ -168,7 +171,10 @@ export function emojiField(field: HTMLTextAreaElement, marks: (text: string) => 
   }
 
   // Code sets the value as often as typing does, and a set sends no input event.
-  const own = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!
+  const own = Object.getOwnPropertyDescriptor(
+    field instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype,
+    'value',
+  )!
   Object.defineProperty(field, 'value', {
     configurable: true,
     get: () => own.get!.call(field),
@@ -183,6 +189,8 @@ export function emojiField(field: HTMLTextAreaElement, marks: (text: string) => 
     draw()
   })
   field.addEventListener('scroll', fit)
+  // A one-line box sends no scroll when the caret moves it: each move looks again.
+  if (field instanceof HTMLInputElement) for (const kind of ['keyup', 'click', 'select']) field.addEventListener(kind, fit)
   new ResizeObserver(fit).observe(field)
   return wrap
 }

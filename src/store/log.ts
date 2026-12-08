@@ -59,6 +59,18 @@ export function botBody(bot: BotInfo | null): Record<string, string> {
   return bot ? { bot: bot.kind, ...(bot.owner ? { owner: bot.owner } : {}) } : {}
 }
 
+/**
+ * What a 'bot' event changes, when the person who wrote it is the owner the bot names: its
+ * picture, its name, or both. Null for an event from anybody else.
+ */
+function givenToBot(e: LogEvent, bots: Map<string, BotInfo>): { bot: string; name: string; avatar: unknown } | null {
+  if (e.kind !== 'bot') return null
+  const bot = String(e.body.bot ?? '')
+  const owner = bots.get(bot)?.owner
+  if (!owner || owner !== e.author) return null
+  return { bot, name: String(e.body.name ?? '').slice(0, 24).trim(), avatar: e.body.avatar }
+}
+
 function botOf(author: string, body: Record<string, unknown>): BotInfo | null {
   if (body.bot !== 'ai' && body.bot !== 'bot') return null
   const owner = typeof body.owner === 'string' && PERSON_KEY.test(body.owner) && body.owner !== author ? body.owner : ''
@@ -1206,6 +1218,7 @@ export class RoomLog {
     const index = new Map<string, Message>()
     const names = new Map<string, string>()
     const auth = this.authority()
+    const bots = this.bots()
     const cleared = this.resetAt()
     const removed = this.deletedChannels()
     const kept = this.keptChannels()
@@ -1236,6 +1249,11 @@ export class RoomLog {
       if (e.kind === 'profile') {
         const name = String(e.body.name ?? '').slice(0, 24)
         if (name) names.set(e.author, name)
+        continue
+      }
+      if (e.kind === 'bot') {
+        const given = givenToBot(e, bots)
+        if (given?.name) names.set(given.bot, given.name)
         continue
       }
       if (e.kind === 'poll') {
@@ -1581,13 +1599,28 @@ export class RoomLog {
       // Somebody removed keeps the name and picture they had: they cannot pass as somebody else.
       if (auth.removedBy(e.author, e.lamport, this.arrivedAt(e.id))) continue
       // A bot's picture, set by the person the bot says it belongs to.
-      const whose = e.kind === 'bot' ? String(e.body.bot ?? '') : e.author
-      if (e.kind === 'bot' && (!bots.get(whose)?.owner || bots.get(whose)?.owner !== e.author)) continue
-      const picture = cleanAvatar(e.body.avatar)
+      const given = givenToBot(e, bots)
+      if (e.kind === 'bot' && !given) continue
+      const whose = given ? given.bot : e.author
+      const raw = given ? given.avatar : e.body.avatar
+      const picture = cleanAvatar(raw)
       if (picture) out.set(whose, picture)
-      else if (e.body.avatar === '') out.delete(whose)
+      else if (raw === '') out.delete(whose)
     }
     return out
+  }
+
+  /** The name a bot's owner gave it, when that is its newest name: '' when the bot's own came after. */
+  nameFromOwner(bot: string): string {
+    const bots = this.bots()
+    const events = this.all()
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]
+      if (e.kind === 'profile' && e.author === bot && String(e.body.name ?? '')) return ''
+      const given = givenToBot(e, bots)
+      if (given?.bot === bot && given.name) return given.name
+    }
+    return ''
   }
 
   /** The members that are programs, by what their newest profile says. */
@@ -1626,11 +1659,18 @@ export class RoomLog {
     return this.cached('names', () => this.foldNames())
   }
 
+  /** The newest name wins: what somebody calls themselves, or what a bot's owner calls it. */
   private foldNames(): Map<string, string> {
     const names = new Map<string, string>()
     const auth = this.authority()
+    const bots = this.bots()
     for (const e of this.all()) {
-      if (e.kind !== 'profile' || auth.removedBy(e.author, e.lamport, this.arrivedAt(e.id))) continue
+      if ((e.kind !== 'profile' && e.kind !== 'bot') || auth.removedBy(e.author, e.lamport, this.arrivedAt(e.id))) continue
+      if (e.kind === 'bot') {
+        const given = givenToBot(e, bots)
+        if (given?.name) names.set(given.bot, given.name)
+        continue
+      }
       const name = String(e.body.name ?? '').slice(0, 24)
       if (name) names.set(e.author, name)
     }

@@ -34,6 +34,7 @@ export interface ProfileData {
   /** For the owner of a bot: a new picture for it, or its initials again. */
   changePicture?: () => void
   removePicture?: () => void
+  rename?: () => void
 }
 
 const BOT_IS: Record<BotMarkKind, string> = { ai: 'AI agent', bot: 'Bot', hook: 'Webhook' }
@@ -95,11 +96,12 @@ export function profileCard(data: ProfileData): HTMLElement {
   if (data.listening) body.append(h('section', { class: 'profile-section' }, [songCard(data.listening)]))
   if (data.playing) body.append(h('section', { class: 'profile-section' }, [gameCard(data.playing)]))
 
-  // Your bot's picture is yours to choose, on a row of its own.
-  if (data.changePicture) {
+  // Your bot's name and picture are yours to choose, on a row of their own.
+  if (data.changePicture || data.rename) {
     body.append(
       h('div', { class: 'profile-actions' }, [
-        h('button', { class: 'small', on: { click: () => data.changePicture?.() } }, [icon('image', 14), 'Change picture']),
+        data.rename ? h('button', { class: 'small', on: { click: () => data.rename?.() } }, [icon('edit', 14), 'Rename']) : null,
+        data.changePicture ? h('button', { class: 'small', on: { click: () => data.changePicture?.() } }, [icon('image', 14), 'Change picture']) : null,
         data.removePicture ? h('button', { class: 'small ghost', text: 'Remove picture', on: { click: () => data.removePicture?.() } }) : null,
       ]),
     )

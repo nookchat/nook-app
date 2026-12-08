@@ -3905,6 +3905,42 @@ input[type="text"].space-search {
   transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease);
 }
 
+/* The copy behind the search box draws a from: name as a tag. While it draws, the box's own
+   text and colour go clear, and the copy, under the same padding, shows through. */
+.search-box > .icon {
+  z-index: 2;
+}
+
+.search-box .emoji-field > input {
+  position: relative;
+  z-index: 1;
+}
+
+.search-box .emoji-field {
+  background: var(--surface-2);
+  border-radius: var(--field-radius);
+}
+
+/* Words scrolled past the box's padding go out of sight there, as the box's own do. */
+.search-box .emoji-mirror {
+  padding: 0 15.5px 0 35.5px;
+  line-height: calc(var(--btn-h) - 6px);
+  white-space: pre;
+  font-size: var(--size-small);
+  clip-path: inset(0 15.5px 0 35.5px);
+}
+
+input[type="text"].space-search.mirrored {
+  color: transparent;
+  caret-color: var(--fg);
+  background: transparent;
+}
+
+input[type="text"].space-search.mirrored::selection {
+  color: transparent;
+  background: color-mix(in srgb, var(--focus-ring) 28%, transparent);
+}
+
 .stage {
   flex: 0 0 auto;
   height: 48%;

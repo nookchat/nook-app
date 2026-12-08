@@ -244,6 +244,19 @@ try {
   await wait(300)
   await alice.screenshot({ path: new URL('../test-output/mcp-bot.png', import.meta.url).pathname })
   await alice.keyboard.press('Escape')
+  // Alice renames her bot in Nook: everybody sees the new name, and the bot takes it as its own.
+  await renamed.click()
+  await alice.click('.profile-card button:has-text("Rename")')
+  await alice.fill('.ask-input', 'Jarvis')
+  await alice.click('.modal button:text-is("Rename")')
+  check('Alice renames her bot from its profile', await poll(async () => (await alice.locator('.rail-person:has-text("Jarvis")').count()) === 1, 10_000))
+  check('and its old messages take the new name', await poll(async () => (await alice.locator('.chat-name:text-is("Jarvis")').count()) > 0, 10_000))
+  const known = await poll(async () => (await use('list_spaces', {})).includes('You are "Jarvis"') || (await use('read_messages', { space: 'Bot test', limit: 1 }), false), 15_000)
+  check('the bot takes the name its owner gave it', known)
+  await use('send_message', { space: 'Bot test', text: 'still Jarvis' })
+  await wait(1500)
+  check('and does not write its old name back', (await alice.locator('.rail-person:has-text("Jarvis")').count()) === 1)
+
   // In Bea's space the bot says it is Alice's: a picture from Bea counts for nothing.
   const stranger = await bea.evaluate(async (png) => {
     const { spaces } = await import('/src/space/registry.ts')

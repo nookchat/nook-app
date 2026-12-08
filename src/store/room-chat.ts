@@ -694,6 +694,11 @@ export class RoomChat {
     return this.write('bot', { bot, avatar: picture ? cleanAvatar(picture) : '' })
   }
 
+  /** A new name for a bot that says it is yours. The bot takes it as its own when it next looks. */
+  renameBot(bot: string, name: string): Promise<LogEvent> {
+    return this.write('bot', { bot, name: name.slice(0, 24) })
+  }
+
   /** `places` is where each came in the order the server sent them; see RoomLog.add. */
   async absorb(candidates: unknown[], places?: number[]): Promise<LogEvent[]> {
     const fresh: LogEvent[] = []

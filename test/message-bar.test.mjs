@@ -76,6 +76,29 @@ try {
   await page.click('button[aria-label="Search"]')
   await page.waitForSelector('.search-kinds')
   check('the search chips show as soon as the box opens', (await page.$$('.search-kind')).length >= 6)
+  const opened = await page.evaluate(() => ({
+    on: document.querySelector('.search-kind.on')?.textContent,
+    cards: document.querySelectorAll('.search-card').length,
+    first: document.querySelector('.search-card .chat-text')?.textContent,
+  }))
+  check('it opens on All, with the latest messages in it', opened.on === 'All' && opened.cards === 4 && opened.first?.startsWith('look'), JSON.stringify(opened))
+
+  // from: and the start of a name offers the person; picking them puts their whole name in, as a tag.
+  const me = await page.evaluate(() => localStorage.getItem('nook.name.v1'))
+  await page.fill(SEARCH, '')
+  await page.click(SEARCH)
+  await page.keyboard.type(`from:${me.slice(0, 4)}`)
+  await page.waitForSelector('.mention-pop .mention-option')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(350)
+  const tagged = await page.evaluate(() => ({
+    value: document.querySelector('input[aria-label="Search this space"]').value,
+    tag: document.querySelector('.search-box .field-mark')?.textContent,
+    cards: document.querySelectorAll('.search-card').length,
+  }))
+  check('a picked name goes in whole, spaces and all', tagged.value === `from:${me} `, JSON.stringify(tagged))
+  check('and shows as a tag, as a mention does', tagged.tag === me, JSON.stringify(tagged))
+  check('and keeps to what they said', tagged.cards === 4, JSON.stringify(tagged))
   await page.fill(SEARCH, 'bold')
   await page.waitForTimeout(350)
   const found = await page.$$eval('.search-card', (els) =>
@@ -101,6 +124,9 @@ try {
   await page.click('.search-card:has-text("Another one") .chat-text')
   await page.waitForTimeout(600)
   check('a click on a result goes to it, and closes the search', (await page.$$('.search-results:not(.hidden)')).length === 0)
+  await page.click('button[aria-label="Search"]')
+  await page.waitForSelector('.search-kind.on')
+  check('a search opened again starts at All', (await page.textContent('.search-kind.on')) === 'All')
 } catch (err) {
   stoppedEarly(err)
 } finally {

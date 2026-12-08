@@ -279,6 +279,8 @@ try {
   check('and picking one writes the filter', filter === 'from:Bob ', JSON.stringify(filter))
   await openSearch(alice)
   await alice.fill('input[aria-label="Search this space"]', '')
+  // An open search shows the latest messages over the chat: Escape puts it away.
+  await alice.keyboard.press('Escape')
 
   await alice.evaluate(() =>
     localStorage.setItem('nook.quick.v1', JSON.stringify(['🎉', '🚀'])),

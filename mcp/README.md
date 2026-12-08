@@ -44,7 +44,7 @@ If the space has a password, give it to Claude as well. Claude writes its name i
 
 Claude's profile says that it is an AI agent. Nook shows a robot beside its name and on its picture, and puts it under **Bots** at the bottom of the member list.
 
-The profile can also name an owner: the Nook key in `NOOK_OWNER`, or else in the file `~/.nook-mcp/owner`. The command in Settings, Claude writes that file with your key. The owner can change Claude's picture from its profile. Nook ignores a picture from anybody else.
+The profile can also name an owner: the Nook key in `NOOK_OWNER`, or else in the file `~/.nook-mcp/owner`. The command in Settings, Claude writes that file with your key. The owner can change Claude's picture and name from its profile. Nook ignores a change from anybody else. When the owner renames it, Claude takes that name as its own the next time it reads the space, and `set_name` can still change it after that.
 
 A server that was added before this change says it is an AI agent on its next start. To add the owner, run the command under **Added Claude before?** in Settings, Claude, then start a new Claude Code session.
 
