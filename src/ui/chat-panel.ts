@@ -1,4 +1,4 @@
-import { MAX_DM_BYTES, MAX_TEXT, type Attachment, type Embed, type Message } from '../store/log'
+import { MAX_DM_BYTES, MAX_TEXT, type Attachment, type BotInfo, type BotKind, type Embed, type Message } from '../store/log'
 import type { SpaceFiles } from '../net/files'
 import type { LinkPreview } from '../net/server-api'
 import { seesRecordings } from '../net/recordings'
@@ -118,6 +118,33 @@ export function avatarOf(key: string, name: string, picture: string, size = 20):
   box.style.fontSize = `${Math.round(size * 0.44)}px`
   box.append(h('span', { text: letters || '?' }))
   return box
+}
+
+/** What a bot mark says it is: an AI agent, another bot, or an app that posts through a webhook. */
+export type BotMarkKind = BotKind | 'hook'
+
+const BOT_WORDS: Record<BotMarkKind, string> = {
+  ai: 'AI agent',
+  bot: 'Bot',
+  hook: 'Posted by an app, through a webhook',
+}
+
+/** The small robot beside a bot's name: what it is shows on hover. */
+export function botMark(kind: BotMarkKind): HTMLElement {
+  const words = BOT_WORDS[kind]
+  const mark = h('span', { class: 'bot-mark', title: words }, [icon('bot', 13)])
+  mark.setAttribute('role', 'img')
+  mark.setAttribute('aria-label', words)
+  return mark
+}
+
+/** The robot on the corner of a bot's face, where a person's presence dot goes. */
+export function botBadge(kind: BotMarkKind): HTMLElement {
+  const words = BOT_WORDS[kind]
+  const badge = h('span', { class: 'bot-badge', title: words }, [icon('bot', 11)])
+  badge.setAttribute('role', 'img')
+  badge.setAttribute('aria-label', words)
+  return badge
 }
 
 /** What a right click on a picture or a link adds over the message's own menu. */
@@ -348,6 +375,7 @@ export class ChatPanel {
   private editing: Message | null = null
   private names = new Map<string, string>()
   private avatars = new Map<string, string>()
+  private bots = new Map<string, BotInfo>()
   private threadRoot: string | null = null
   private directWith: string | null = null
   private directName = ''
@@ -755,9 +783,10 @@ export class ChatPanel {
     if (document.activeElement !== this.nameInput) this.nameInput.value = name
   }
 
-  setNames(names: Map<string, string>, avatars?: Map<string, string>): void {
+  setNames(names: Map<string, string>, avatars?: Map<string, string>, bots?: Map<string, BotInfo>): void {
     this.names = names
     if (avatars) this.avatars = avatars
+    if (bots) this.bots = bots
     // A name that came, or a level that changed colour, changes how a mention in the box looks.
     if (this.textInput.value.includes('@')) this.textInput.dispatchEvent(new Event(REDRAW_FIELD))
   }
@@ -1624,6 +1653,7 @@ export class ChatPanel {
       m.name ?? '',
       this.avatars.get(m.author) ?? '',
       m.hook ? `hook:${m.hook.avatar}` : '',
+      this.bots.get(m.author)?.kind ?? '',
       m.embeds ? JSON.stringify(m.embeds) : '',
       m.at,
       m.edited ? 'e' : '',
@@ -1780,7 +1810,7 @@ export class ChatPanel {
         h('div', { class: 'chat-who' }, [
           face,
           name,
-          m.hook ? h('span', { class: 'chat-hook-mark', text: 'Webhook', title: 'Posted by an app, through a webhook' }) : null,
+          this.markOf(m),
           at,
           m.pinned ? pinMark() : null,
         ]),
@@ -1868,6 +1898,13 @@ export class ChatPanel {
     if (pending) row.classList.add('pending')
     if (line.querySelector(ROOMY)) row.classList.add('roomy')
     return row
+  }
+
+  /** The robot beside the name of an AI agent, a bot or a webhook. */
+  private markOf(m: Message): HTMLElement | null {
+    if (m.hook) return botMark('hook')
+    const bot = this.bots.get(m.author)
+    return bot ? botMark(bot.kind) : null
   }
 
   /** The face next to a name: a webhook's comes from the address it gave, through the server. */
@@ -1995,6 +2032,7 @@ export class ChatPanel {
       h('div', { class: 'chat-who' }, [
         avatarOf(m.author, m.name ?? '', this.avatars.get(m.author) ?? '', 32),
         name,
+        this.markOf(m),
         h('span', { class: 'search-card-where', text: where }),
         h('span', { class: 'chat-at', text: `${DAY.format(m.at)} ${CLOCK.format(m.at)}` }),
         m.pinned ? pinMark() : null,
@@ -2027,6 +2065,7 @@ export class ChatPanel {
       h('div', { class: 'chat-who' }, [
         avatarOf(m.author, m.name ?? '', this.avatars.get(m.author) ?? '', 32),
         name,
+        this.markOf(m),
         h('span', { class: 'chat-at', text: `${DAY.format(m.at)} ${CLOCK.format(m.at)}` }),
       ]),
       line,

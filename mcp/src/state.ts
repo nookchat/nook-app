@@ -8,6 +8,8 @@ export const HOME = process.env.NOOK_MCP_HOME || path.join(os.homedir(), '.nook-
 
 const IDENTITY_FILE = path.join(HOME, 'identity.json')
 const SPACES_FILE = path.join(HOME, 'spaces.json')
+/** The Nook key of the person the bot belongs to, written there by the command in Settings, Claude. */
+const OWNER_FILE = path.join(HOME, 'owner')
 
 const PRIV_KEY = 'nook.identity.v1'
 const NAME_KEY = 'nook.name.v1'
@@ -62,6 +64,23 @@ export function startIdentity(): { pubkey: string; name: string } {
     writePrivate(IDENTITY_FILE, { secret: secretForLinking(), name })
   }
   return { pubkey: id.pubkey, name: id.name }
+}
+
+/**
+ * Whose bot this is: NOOK_OWNER, or the owner file. That person may change the bot's picture in
+ * Nook. '' when neither says.
+ */
+export function loadOwner(): string {
+  let raw = process.env.NOOK_OWNER ?? ''
+  if (!raw) {
+    try {
+      raw = fs.readFileSync(OWNER_FILE, 'utf8')
+    } catch {
+      raw = ''
+    }
+  }
+  const key = raw.trim().toLowerCase()
+  return /^[0-9a-f]{64}$/.test(key) ? key : ''
 }
 
 export function saveName(name: string): void {

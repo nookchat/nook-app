@@ -73,7 +73,7 @@ import { ask, askChannel, askSound, confirmDanger, pickSome } from './ask'
 import { saveScreen } from '../store/screen'
 import { channelMuted, channelMutedItself, MUTED_CHANGED, muteChannel, muteSpace, spaceMuted } from '../store/mute'
 import { cleanPresence, cleanStatusText, loadStatus, presenceLook, STATUS_CHANGED, type Presence } from '../store/status'
-import { avatarOf, ChatPanel, formatInline } from './chat-panel'
+import { avatarOf, botBadge, ChatPanel, formatInline } from './chat-panel'
 import { imageLinks } from '../pictures'
 import { clear, copyText, fmtKbps, h, keyed, onPress, roleInk, type KeyedRow } from './dom'
 import { forHowLong } from './game-card'
@@ -1822,7 +1822,7 @@ export class SpaceView {
     }
     const auth = chat.authority()
     this.chatPanel.colourOf = (key) => auth.levelOf(key).colour
-    this.chatPanel.setNames(this.everybody(), chat.log.avatars())
+    this.chatPanel.setNames(this.everybody(), chat.log.avatars(), chat.log.bots())
     this.chatPanel.setReadMark(this.thread ? 0 : this.readWhenOpened)
 
     const thread = this.thread ? chat.threadOf(this.thread) : null
@@ -3966,10 +3966,13 @@ export class SpaceView {
     const you = key === chat.me
     const level = chat.levelOf(key)
     const role = chat.roles().get(key) ?? MEMBER
+    const bot = you ? undefined : chat.log.bots().get(key)
+    const yours = !!bot && bot.owner === chat.me
+    const picture = chat.log.avatars().get(key) ?? ''
     const card = profileCard({
       key,
       name: you ? chat.displayName : row?.name || chat.nameOf(key),
-      picture: chat.log.avatars().get(key) ?? '',
+      picture,
       cover: chat.log.covers().get(key) ?? '',
       you,
       presence: row?.here ? presenceLook(row.status, row.away) : null,
@@ -4000,8 +4003,40 @@ export class SpaceView {
             void this.openSettings('profile')
           }
         : undefined,
+      bot: bot ? { kind: bot.kind, yours } : null,
+      changePicture: yours ? () => this.pickBotPicture(key) : undefined,
+      removePicture: yours && picture ? () => void this.setBotPicture(key, '') : undefined,
     })
     openMenu(anchor, [{ custom: card }], { className: 'profile-pop', beside: side })
+  }
+
+  /** A new picture for a bot that says it is yours, from a file on this device. */
+  private pickBotPicture(bot: string): void {
+    const pick = h('input', { type: 'file', class: 'hidden', ariaLabel: 'Choose a picture for the bot' })
+    pick.accept = 'image/*'
+    pick.addEventListener('change', async () => {
+      const chosen = pick.files?.[0]
+      pick.remove()
+      if (!chosen) return
+      try {
+        await this.setBotPicture(bot, await squareThumb(chosen))
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'That picture could not be used.', 'bad', 7000)
+      }
+    })
+    document.body.append(pick)
+    pick.click()
+  }
+
+  /** Gives your bot its picture in every open space where it says it is yours, as your own picture goes everywhere. */
+  private async setBotPicture(bot: string, picture: string): Promise<void> {
+    closeMenu()
+    const chats = spaces
+      .all()
+      .map((space) => space.chat)
+      .filter((chat) => !!chat && chat.log.bots().get(bot)?.owner === chat.me)
+    if (this.chat && !chats.includes(this.chat)) chats.push(this.chat)
+    await Promise.all(chats.map((chat) => chat.setBotPicture(bot, picture)))
   }
 
   /** Right click on my own row: just the voice changer today, nested so more can join it later. */
@@ -4234,14 +4269,17 @@ export class SpaceView {
     // As Discord does: whoever is connected is under their level, the highest first, idle or
     // away ones too, and a plain member under Online. Whoever is not connected at all is under
     // Offline, whatever their level.
+    // AI agents and other bots are not people: they have a section of their own, at the bottom.
+    const bots = chat?.log.bots() ?? new Map()
     const groups = new Map<string, { name: string; rank: number; rows: PersonRow[] }>()
     for (const row of visible) {
       const level = chat?.levelOf(row.key)
       const plain = !level || level.id === MEMBER
-      const id = !row.here ? ':offline' : plain ? ':online' : level.id
-      const name = !row.here ? 'Offline' : plain ? 'Online' : level.name
-      // Online under every level, and Offline last of all.
-      const rank = !row.here ? -2 : plain ? -1 : level.rank
+      const bot = bots.has(row.key) && !row.you
+      const id = bot ? ':bots' : !row.here ? ':offline' : plain ? ':online' : level.id
+      const name = bot ? 'Bots' : !row.here ? 'Offline' : plain ? 'Online' : level.name
+      // Online under every level, then Offline, and the bots last of all.
+      const rank = bot ? -3 : !row.here ? -2 : plain ? -1 : level.rank
       const group = groups.get(id) ?? { name, rank, rows: [] }
       group.rows.push(row)
       groups.set(id, group)
@@ -4261,11 +4299,12 @@ export class SpaceView {
     if (level?.colour) shown.style.color = roleInk(level.colour)
 
     // Who is talking shows in the voice channel on the left, not here.
-    const rowClass = `rail-person${row.here ? '' : ' away'}`
+    const bot = row.you ? undefined : this.chat?.log.bots().get(row.key)
+    const rowClass = `rail-person${row.here || bot ? '' : ' away'}${bot ? ' bot' : ''}`
     const person = h('div', { class: rowClass }, [
       h('span', { class: 'person-face' }, [
         avatarOf(row.key, row.name, avatar, 32),
-        row.here ? this.presenceDot(row) : null,
+        bot ? botBadge(bot.kind) : row.here ? this.presenceDot(row) : null,
       ]),
       h('div', { class: 'person-text' }, [
         h('div', { class: 'row person-line' }, [

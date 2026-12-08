@@ -26,6 +26,7 @@ From a copy of this repository, after the build:
 ```sh
 claude mcp add nook --scope user \
   --env NOOK_SERVER=https://your-nook-server \
+  --env NOOK_OWNER=<your Nook key> \
   -- node "$PWD/mcp/dist/nook-mcp.mjs"
 ```
 
@@ -38,6 +39,14 @@ Run it from the repository root, so `$PWD` is the right folder. Start a new Clau
 3. Ask Claude: "Join this Nook space: <link>".
 
 If the space has a password, give it to Claude as well. Claude writes its name in the space once. The people in the space then see "Claude" in the member list and beside its messages.
+
+## Claude shows as an AI agent
+
+Claude's profile says that it is an AI agent. Nook shows a robot beside its name and on its picture, and puts it under **Bots** at the bottom of the member list.
+
+The profile can also name an owner: the Nook key in `NOOK_OWNER`, or else in the file `~/.nook-mcp/owner`. The command in Settings, Claude writes that file with your key. The owner can change Claude's picture from its profile. Nook ignores a picture from anybody else.
+
+A server that was added before this change says it is an AI agent on its next start. To add the owner, run the command under **Added Claude before?** in Settings, Claude, then start a new Claude Code session.
 
 ## The tools
 

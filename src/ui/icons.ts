@@ -67,6 +67,7 @@ export type IconName =
   | 'phone'
   | 'device'
   | 'keyboard'
+  | 'bot'
   | 'info'
   | 'ghost'
   | 'vanish'
@@ -204,6 +205,10 @@ const ICONS: Record<IconName, string | Drawing> = {
   device: `${rect(7, 3, 10, 18, 2)}M11 18h2`,
   info: { line: `${circle(12, 12, 9)}M12 11v5.5`, solid: circle(12, 7.8, 1.1) },
   keyboard: `${rect(3, 6, 18, 12, 2)}M7 10h.01M11 10h.01M15 10h.01M17 10h.01M7 14h.01M17 14h.01M10 14h4`,
+  bot: {
+    line: `${rect(4.5, 8, 15, 11.5, 3.5)}M12 8V5.2M2.5 12.5v3M21.5 12.5v3`,
+    solid: `${circle(12, 4.2, 1.4)}${circle(9.3, 13.6, 1.5)}${circle(14.7, 13.6, 1.5)}`,
+  },
 }
 
 const drawn = new Map<string, SVGSVGElement>()

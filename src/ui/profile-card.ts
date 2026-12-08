@@ -1,6 +1,6 @@
 import type { Listening } from '../net/listening'
 import type { Playing } from '../net/playing'
-import { avatarOf, formatInline } from './chat-panel'
+import { avatarOf, botBadge, formatInline, type BotMarkKind } from './chat-panel'
 import { h } from './dom'
 import { gameCard } from './game-card'
 import { icon } from './icons'
@@ -29,7 +29,15 @@ export interface ProfileData {
   /** What a right click on them offers. */
   more?: (anchor: HTMLElement) => void
   edit?: () => void
+  /** An AI agent or a bot, and whether it says it is yours. */
+  bot?: { kind: BotMarkKind; yours: boolean } | null
+  /** For the owner of a bot: a new picture for it, or its initials again. */
+  changePicture?: () => void
+  removePicture?: () => void
 }
+
+const BOT_IS: Record<BotMarkKind, string> = { ai: 'AI agent', bot: 'Bot', hook: 'Webhook' }
+const YOUR_BOT: Record<BotMarkKind, string> = { ai: 'Your AI agent', bot: 'Your bot', hook: 'Your webhook' }
 
 /** A colour for the band at the top, from their level, or else from their key, so it stays theirs. */
 function bandColour(data: ProfileData): string {
@@ -54,7 +62,7 @@ export function profileCard(data: ProfileData): HTMLElement {
 
   const face = h('div', { class: 'profile-card-face' }, [
     avatarOf(data.key, data.name, data.picture, 84),
-    data.presence ? h('i', { class: `dot ${data.presence.dot}`, title: data.presence.words }) : null,
+    data.bot ? botBadge(data.bot.kind) : data.presence ? h('i', { class: `dot ${data.presence.dot}`, title: data.presence.words }) : null,
   ])
 
   const name = h('div', { class: 'profile-name' }, [
@@ -63,7 +71,12 @@ export function profileCard(data: ProfileData): HTMLElement {
   ])
   const who = h('div', { class: 'profile-who' }, [
     name,
-    h('div', { class: 'profile-tag tiny faint', text: `${data.tag} · ${data.presence ? data.presence.words : 'Offline'}` }),
+    h('div', {
+      class: 'profile-tag tiny faint',
+      text: `${data.tag} · ${
+        data.bot ? (data.bot.yours ? YOUR_BOT[data.bot.kind] : BOT_IS[data.bot.kind]) : data.presence ? data.presence.words : 'Offline'
+      }`,
+    }),
   ])
 
   const body = h('div', { class: 'profile-body' }, [who])
@@ -81,6 +94,16 @@ export function profileCard(data: ProfileData): HTMLElement {
   // The cards say what they are themselves.
   if (data.listening) body.append(h('section', { class: 'profile-section' }, [songCard(data.listening)]))
   if (data.playing) body.append(h('section', { class: 'profile-section' }, [gameCard(data.playing)]))
+
+  // Your bot's picture is yours to choose, on a row of its own.
+  if (data.changePicture) {
+    body.append(
+      h('div', { class: 'profile-actions' }, [
+        h('button', { class: 'small', on: { click: () => data.changePicture?.() } }, [icon('image', 14), 'Change picture']),
+        data.removePicture ? h('button', { class: 'small ghost', text: 'Remove picture', on: { click: () => data.removePicture?.() } }) : null,
+      ]),
+    )
+  }
 
   const actions = h('div', { class: 'profile-actions' })
   if (data.edit) {

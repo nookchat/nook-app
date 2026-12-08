@@ -38,13 +38,13 @@ const browser = await launch()
 const BOX = '[aria-label="Write a message"]'
 let bot = null
 
-async function startBot() {
+async function startBot(owner = '') {
   const client = new Client({ name: 'nook-test', version: '1' })
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
       args: [path.join(root, 'mcp/dist/nook-mcp.mjs')],
-      env: { ...process.env, NOOK_MCP_HOME: home, NOOK_SERVER: server.url },
+      env: { ...process.env, NOOK_MCP_HOME: home, NOOK_SERVER: server.url, NOOK_OWNER: owner },
       stderr: 'inherit',
     }),
   )
@@ -108,6 +108,15 @@ try {
     await poll(async () => (await lines(alice, 'Claude here')) === 1, 15_000),
   )
   check('with the name Claude', await poll(async () => (await alice.locator('.chat-name:has-text("Claude")').count()) > 0, 5000))
+  check('and a robot beside it, as an AI agent', (await alice.locator('.chat-row:has-text("Claude here") .bot-mark[aria-label="AI agent"]').count()) === 1)
+  const botRow = alice.locator('.rail-person:has-text("Claude")')
+  check('the people list has it under Bots, with a robot on its face', await poll(async () => (await botRow.locator('.bot-badge').count()) === 1, 10_000))
+  const heads = await alice.locator('.rail-head').allTextContents()
+  check('and Bots is the last section', heads.at(-1)?.startsWith('Bots'), heads.join(' | '))
+  await botRow.click()
+  const notYours = await alice.locator('.profile-card').textContent()
+  check('its profile says AI agent, and offers no picture to a stranger', notYours.includes('AI agent') && !notYours.includes('Change picture'), notYours)
+  await alice.keyboard.press('Escape')
 
   const aliceId = read.match(/\[([0-9a-f]+)\][^\n]*Alice: hello bot/)?.[1]
   await use('react', { message_id: aliceId, emoji: '👍' })
@@ -176,9 +185,10 @@ try {
   const notMine = await bot.callTool({ name: 'edit_message', arguments: { message_id: aliceId, text: 'changed' } })
   check('it cannot edit what somebody else wrote', notMine.isError === true)
 
-  // A new start keeps the key, the name and the space.
+  // A new start keeps the key, the name and the space. This one knows its owner: Alice.
+  const aliceKey = await alice.evaluate(async () => (await import('/src/store/identity.ts')).loadIdentity().pubkey)
   await bot.close()
-  bot = await startBot()
+  bot = await startBot(aliceKey)
   const spaces = await use('list_spaces')
   check('after a restart it is still in the space', spaces.includes('Bot test'), spaces)
   const again = await use('read_messages', { limit: 10 })
@@ -212,6 +222,38 @@ try {
   check('with two spaces, a call must name one', unnamed.isError === true && /Name the space/.test(unnamed.content[0].text))
   await use('send_message', { space: 'Locked room', text: 'inside the locked room' })
   check('it writes in the one it names', await poll(async () => (await lines(bea, 'inside the locked room')) === 1, 15_000))
+
+  // The restart told the space whose bot it is: Alice may give it a picture.
+  const yours = await poll(async () => {
+    await botRow.click()
+    const text = await alice.locator('.profile-card').textContent().catch(() => '')
+    if (text.includes('Your AI agent')) return true
+    await alice.keyboard.press('Escape')
+    return false
+  }, 15_000)
+  check('after a start with its owner, Alice sees it is hers', yours)
+  const chooser = alice.waitForEvent('filechooser')
+  await alice.click('.profile-card button:has-text("Change picture")')
+  const red = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
+  await (await chooser).setFiles({ name: 'face.png', mimeType: 'image/png', buffer: red })
+  check('the picture shows on its row', await poll(async () => (await botRow.locator('.avatar img').count()) === 1, 10_000))
+  await use('set_name', { name: 'Claudia' })
+  const renamed = alice.locator('.rail-person:has-text("Claudia")')
+  check('a new name from the bot keeps the picture Alice chose', await poll(async () => (await renamed.locator('.avatar img').count()) === 1, 15_000))
+  await renamed.click()
+  await wait(300)
+  await alice.screenshot({ path: new URL('../test-output/mcp-bot.png', import.meta.url).pathname })
+  await alice.keyboard.press('Escape')
+  // In Bea's space the bot says it is Alice's: a picture from Bea counts for nothing.
+  const stranger = await bea.evaluate(async (png) => {
+    const { spaces } = await import('/src/space/registry.ts')
+    const chat = spaces.all()[0].chat
+    const bot = [...chat.log.bots().keys()][0]
+    if (!bot) return 'no bot'
+    await chat.setBotPicture(bot, `data:image/png;base64,${png}`)
+    return chat.log.avatars().has(bot) ? 'taken' : 'ignored'
+  }, red.toString('base64'))
+  check('somebody it does not belong to cannot change its picture', stranger === 'ignored', stranger)
 } catch (err) {
   stoppedEarly(err)
 } finally {

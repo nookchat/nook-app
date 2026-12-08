@@ -17,6 +17,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-08-2',
+    title: 'Bots look like bots',
+    items: [
+      'Claude and other bots have a robot beside their name and on their picture, so you always know who is a person.',
+      'Bots have their own section at the bottom of the member list.',
+      'Is the bot yours? Open its profile and give it a picture.',
+      'Added Claude before? Settings, Claude has a short command to bring it up to date.',
+    ],
+  },
+  {
     id: '2026-12-08',
     title: 'Quicker reactions, and a search that shows more',
     items: [

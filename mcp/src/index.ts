@@ -7,7 +7,7 @@ import { cleanName } from '../../src/chat'
 import { cleanChannel, cleanFiles, DEFAULT_CHANNEL, MAX_FILES, type Attachment, type LogEvent, type Message, type NoteInfo } from '../../src/store/log'
 import { downloadFile, uploadFiles } from './files'
 import { BotSpace } from './space'
-import { HOME, loadSpaces, saveName, saveSpaces, startIdentity, type SpaceNote } from './state'
+import { HOME, loadOwner, loadSpaces, saveName, saveSpaces, startIdentity, type SpaceNote } from './state'
 
 const me = startIdentity()
 let myName = me.name
@@ -191,7 +191,8 @@ server.registerTool(
   { description: 'List the Nook spaces the bot is in, and who the bot is.' },
   tool(async () => {
     const notes = loadSpaces()
-    const head = `You are "${myName}" (key ${me.pubkey}). Kept in ${HOME}.`
+    const owner = loadOwner()
+    const head = `You are "${myName}" (key ${me.pubkey}), an AI agent${owner ? ` that belongs to ${owner.slice(0, 8)}` : ''}. Kept in ${HOME}.`
     if (notes.length === 0) return say(`${head}\nNo spaces yet. Use join_space with an invite link.`)
     const rows = notes.map((n) => `- ${n.title || '(no name yet)'}  room ${n.room}  on ${n.server}`)
     return say(`${head}\nSpaces:\n${rows.join('\n')}`)
@@ -734,3 +735,15 @@ server.registerTool(
 )
 
 await server.connect(new StdioServerTransport())
+
+// A bot set up before profiles said what it is says so now, once, in each space it is in.
+void (async () => {
+  for (const note of loadSpaces()) {
+    try {
+      const space = await findSpace(note.room)
+      if (!space.chat.log.authority().isKicked(space.chat.me)) await writeIn(space, (chat) => chat.announceName(myName))
+    } catch {
+      // A space out of reach now is told on the next start.
+    }
+  }
+})()

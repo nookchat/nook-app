@@ -3,7 +3,7 @@ import { RoomChat } from '../../src/store/room-chat'
 import { passProof, type LogEvent } from '../../src/store/log'
 import { SpaceKeys, tagged, untag } from '../../src/space/keys'
 import { openLine, sealEvent } from '../../src/net/server-api'
-import type { SpaceNote } from './state'
+import { loadOwner, type SpaceNote } from './state'
 
 /** The most lines the server sends in one page. */
 const PAGE_LINES = 5000
@@ -47,6 +47,8 @@ export class BotSpace {
   ) {
     this.keys = new SpaceKeys(room.key)
     this.chat = new RoomChat(room.id)
+    // Its profile says it is an AI agent, and whose: everybody sees the mark, and its owner may change its picture.
+    this.chat.bot = { kind: 'ai', owner: loadOwner() }
     this.chat.onLocal = (event) => this.outbox.push(event)
   }
 

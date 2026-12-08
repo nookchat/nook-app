@@ -81,7 +81,7 @@ try {
   const shown = await poll(async () => (await lines(alice, 'Build passed')) === 1, 15_000)
   check('it shows in the channel', shown)
   const row = alice.locator('.chat-line:has-text("Build passed")')
-  check('under the name it gave, marked as a webhook', (await row.locator('.chat-name').textContent()) === 'GitHub' && (await row.locator('.chat-hook-mark').count()) === 1)
+  check('under the name it gave, marked as a webhook', (await row.locator('.chat-name').textContent()) === 'GitHub' && (await row.locator('.bot-mark[aria-label^="Posted by an app"]').count()) === 1)
   check('with its embed', (await row.locator('.embed-card .link-card-title').textContent()) === 'Run 42' && (await row.locator('.embed-field-name').textContent()) === 'Tests')
   check('and its words formatted', (await row.locator('.chat-text strong').count()) === 1)
   await alice.screenshot({ path: 'test-output/webhooks-message.png' })

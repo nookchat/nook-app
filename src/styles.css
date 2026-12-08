@@ -4253,18 +4253,51 @@ input[type="text"].space-search {
   color: var(--fg);
 }
 
-/* Posted by an app through a webhook, as Discord marks an app. */
-.chat-hook-mark {
+/* An AI agent, a bot or an app that posts through a webhook: a small robot beside its name. */
+.bot-mark {
   align-self: center;
-  padding: 1px 5px;
-  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 18px;
+  border-radius: 5px;
   background: var(--brand);
   color: var(--on-brand);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 14px;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
+  flex: 0 0 auto;
+}
+
+/* The same robot on the corner of a bot's face, where a person's presence dot goes. */
+.bot-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--brand);
+  color: var(--on-brand);
+  box-shadow: 0 0 0 2px var(--pane);
+}
+
+.rail-person:hover .bot-badge {
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.profile-card-face > .bot-badge {
+  right: 0;
+  bottom: 0;
+  width: 26px;
+  height: 26px;
+  box-shadow: 0 0 0 4px var(--surface);
+}
+
+.profile-card-face > .bot-badge .icon {
+  width: 16px;
+  height: 16px;
 }
 
 /* A message that names you: a soft ember wash and an ember bar at the left. */

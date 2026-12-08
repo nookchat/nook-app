@@ -4,6 +4,7 @@ import { loadIdentity, sharedKey } from './identity'
 import { openEvents } from './verify-pool'
 import { makeHook } from '../space/webhook'
 import {
+  botBody,
   cleanAvatar,
   cleanCover,
   cleanSpacePicture,
@@ -31,6 +32,7 @@ import {
   type WhiteboardEntry,
   type BoardGroup,
   type BoardSound,
+  type BotInfo,
   type EventKind,
   type HookInfo,
   type Level,
@@ -53,6 +55,8 @@ export class RoomChat {
   onLocal: ((event: LogEvent) => void) | null = null
   onDirect: (() => void) | null = null
   onFounder: ((pubkey: string) => void) | null = null
+  /** Set only by a program, such as the MCP server: its profile then says it is one. */
+  bot: BotInfo | null = null
 
   private name: string
   private readonly opened = new Map<string, string>()
@@ -679,8 +683,15 @@ export class RoomChat {
     const sameName = this.log.names().get(this.me) === name
     const samePicture = (this.log.avatars().get(this.me) ?? '') === picture
     const sameCover = (this.log.covers().get(this.me) ?? '') === banner
-    if (sameName && samePicture && sameCover) return Promise.resolve(null)
-    return this.write('profile', { name, avatar: picture, cover: banner })
+    const said = this.log.bots().get(this.me) ?? null
+    const sameBot = JSON.stringify(botBody(said)) === JSON.stringify(botBody(this.bot))
+    if (sameName && samePicture && sameCover && sameBot) return Promise.resolve(null)
+    return this.write('profile', { name, avatar: picture, cover: banner, ...botBody(this.bot) })
+  }
+
+  /** The picture of a bot that says it is yours. '' takes it away, and it shows its initials. */
+  setBotPicture(bot: string, picture: string): Promise<LogEvent> {
+    return this.write('bot', { bot, avatar: picture ? cleanAvatar(picture) : '' })
   }
 
   /** `places` is where each came in the order the server sent them; see RoomLog.add. */

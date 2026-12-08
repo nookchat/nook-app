@@ -1,4 +1,5 @@
 import { shareBase } from '../room'
+import { loadIdentity } from '../store/identity'
 import { newSpaceServer } from '../store/server-spaces'
 import { copyText, h } from './dom'
 import { icon } from './icons'
@@ -11,22 +12,29 @@ export function mcpFileUrl(): string {
 }
 
 /**
- * The one command that puts the MCP server on this computer and adds it to Claude Code. The
- * server for an invite with no server in it is the one new spaces go to here.
+ * Gets the newest MCP server, and writes your key as its owner: Claude then shows in Nook as
+ * your AI agent, and you can change its picture.
  */
-export function mcpCommand(server = newSpaceServer()): string {
-  const env = server ? ` --env NOOK_SERVER=${server}` : ''
+export function mcpUpdateCommand(owner = loadIdentity().pubkey): string {
   return [
     `mkdir -p ~/.nook-mcp && curl -fsSL ${mcpFileUrl()} -o ~/.nook-mcp/nook-mcp.mjs`,
-    `claude mcp add nook --scope user${env} -- node ~/.nook-mcp/nook-mcp.mjs`,
+    `printf '%s' ${owner} > ~/.nook-mcp/owner`,
   ].join(' && ')
 }
 
-function copyBlock(text: string, done: string): HTMLElement {
+/**
+ * The one command that puts the MCP server on this computer and adds it to Claude Code. The
+ * server for an invite with no server in it is the one new spaces go to here.
+ */
+export function mcpCommand(server = newSpaceServer(), owner = loadIdentity().pubkey): string {
+  const env = server ? ` --env NOOK_SERVER=${server}` : ''
+  return [mcpUpdateCommand(owner), `claude mcp add nook --scope user${env} -- node ~/.nook-mcp/nook-mcp.mjs`].join(' && ')
+}
+
+function copyBlock(text: string): HTMLElement {
   const button = h('button', { class: 'small' }, [icon('copy', 13), 'Copy'])
   button.addEventListener('click', async () => {
-    const ok = await copyText(text)
-    toast(ok ? done : 'Could not copy.', ok ? 'info' : 'warn')
+    if (!(await copyText(text))) toast('Could not copy.', 'warn')
   })
   return h('div', { class: 'stack tight' }, [h('pre', { class: 'code-block', text }), h('div', { class: 'row' }, [button])])
 }
@@ -42,19 +50,19 @@ export function claudeSettings(): HTMLElement {
     card(
       'Claude in your spaces',
       note(
-        'Claude can read your channels, send messages, reply and react. It joins as its own member, named Claude, so everybody sees what it wrote. It only goes in the spaces you invite it to.',
+        'Claude can read your channels, send messages, reply and react. It joins as its own member, named Claude, with a robot beside its name, so everybody sees what it wrote. It only goes in the spaces you invite it to.',
       ),
       step(
         1,
         'Add Nook to Claude',
         note('You need Claude Code and Node.js on your computer. Paste this in a terminal:'),
-        copyBlock(mcpCommand(), 'Copied. Paste it in a terminal.'),
+        copyBlock(mcpCommand()),
       ),
       step(
         2,
         'Invite Claude to a space',
         note('Open a space, choose Invite, and copy the link. Then tell Claude:'),
-        copyBlock('Join my Nook space: <paste the invite link>', 'Copied. Paste it to Claude, with the link.'),
+        copyBlock('Join my Nook space: <paste the invite link>'),
       ),
       step(
         3,
@@ -63,10 +71,16 @@ export function claudeSettings(): HTMLElement {
       ),
     ),
     card(
+      'Added Claude before?',
+      note('Paste this in a terminal to get the newest version. Then start a new Claude Code session. Claude shows as your AI agent, and you can change its picture from its profile.'),
+      copyBlock(mcpUpdateCommand()),
+    ),
+    card(
       'Good to know',
       note('Claude keeps its own key in ~/.nook-mcp on your computer. Delete that folder to make it a new member.'),
       note('Kick Claude from a space, as you would anybody, to take it out.'),
-      note('It reads and writes messages only. It cannot join voice or send files.'),
+      note('Its picture is yours to choose: open its profile and choose Change picture.'),
+      note('It cannot join voice.'),
     ),
   ])
 }

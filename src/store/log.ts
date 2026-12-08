@@ -27,6 +27,7 @@ const EVENT_KINDS = [
   'join',
   'relocate',
   'hook',
+  'bot',
 ] as const
 
 export type EventKind = (typeof EVENT_KINDS)[number]
@@ -41,6 +42,28 @@ export const HOOK_ID = /^[1-9][0-9]{16,19}$/
 /** What a webhook writes: a post, a change to one, and its own deletion. Nothing else of its counts. */
 export const HOOK_KINDS: ReadonlySet<string> = new Set<EventKind>(['said', 'edit', 'retract', 'hook'])
 const KEY_COVERS_MS = 24 * 60 * 60 * 1000
+
+/**
+ * A member that is a program, as its own profile says: an AI agent, such as Claude through the
+ * MCP server, or another bot. Its owner, when it names one, may change its picture.
+ */
+export type BotKind = 'ai' | 'bot'
+export interface BotInfo {
+  kind: BotKind
+  /** The key of the person it says it belongs to, or ''. */
+  owner: string
+}
+
+/** What a profile says about a bot, ready to write. */
+export function botBody(bot: BotInfo | null): Record<string, string> {
+  return bot ? { bot: bot.kind, ...(bot.owner ? { owner: bot.owner } : {}) } : {}
+}
+
+function botOf(author: string, body: Record<string, unknown>): BotInfo | null {
+  if (body.bot !== 'ai' && body.bot !== 'bot') return null
+  const owner = typeof body.owner === 'string' && PERSON_KEY.test(body.owner) && body.owner !== author ? body.owner : ''
+  return { kind: body.bot, owner }
+}
 
 /** A level's id, or 'kicked'. */
 export type Role = string
@@ -1552,14 +1575,34 @@ export class RoomLog {
   private foldAvatars(): Map<string, string> {
     const out = new Map<string, string>()
     const auth = this.authority()
+    const bots = this.bots()
     for (const e of this.all()) {
+      if (e.kind !== 'profile' && e.kind !== 'bot') continue
       // Somebody removed keeps the name and picture they had: they cannot pass as somebody else.
-      if (e.kind !== 'profile' || auth.removedBy(e.author, e.lamport, this.arrivedAt(e.id))) continue
+      if (auth.removedBy(e.author, e.lamport, this.arrivedAt(e.id))) continue
+      // A bot's picture, set by the person the bot says it belongs to.
+      const whose = e.kind === 'bot' ? String(e.body.bot ?? '') : e.author
+      if (e.kind === 'bot' && (!bots.get(whose)?.owner || bots.get(whose)?.owner !== e.author)) continue
       const picture = cleanAvatar(e.body.avatar)
-      if (picture) out.set(e.author, picture)
-      else if (e.body.avatar === '') out.delete(e.author)
+      if (picture) out.set(whose, picture)
+      else if (e.body.avatar === '') out.delete(whose)
     }
     return out
+  }
+
+  /** The members that are programs, by what their newest profile says. */
+  bots(): Map<string, BotInfo> {
+    return this.cached('bots', () => {
+      const out = new Map<string, BotInfo>()
+      const auth = this.authority()
+      for (const e of this.all()) {
+        if (e.kind !== 'profile' || auth.removedBy(e.author, e.lamport, this.arrivedAt(e.id))) continue
+        const bot = botOf(e.author, e.body)
+        if (bot) out.set(e.author, bot)
+        else out.delete(e.author)
+      }
+      return out
+    })
   }
 
   covers(): Map<string, string> {
