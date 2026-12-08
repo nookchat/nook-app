@@ -1,4 +1,4 @@
-import { showBoot } from '../ui/boot'
+import { holdBoot, showBoot } from '../ui/boot'
 import { h } from '../ui/dom'
 import { ghost } from '../ui/ghost'
 
@@ -36,6 +36,25 @@ let desktopFirst: (() => void) | null = null
 let webWaiting: { worker: ServiceWorker; update: () => Promise<void> } | null = null
 /** How long a quiet swap waits for the new worker to take charge, before the restart. */
 const QUIET_SWAP_MS = 3000
+/**
+ * Just after the page opens, a new version goes in by itself: the start looks for one, and
+ * one that comes this soon loads with no question, if nothing would be lost.
+ */
+const START_MS = 30_000
+/** How long the loading screen waits to hear whether there is a new version. */
+const START_LOOK_MS = 3000
+/** How long the loading screen waits for a new version to download, before the old one shows. */
+const START_FETCH_MS = 8000
+
+/** Still the start, when a new version goes in by itself. The time since the page began to load. */
+function starting(): boolean {
+  return performance.now() < START_MS
+}
+
+/** The new version the start found. It loads by itself whenever its download ends. */
+let foundAtStart: ServiceWorker | null = null
+
+const wait = (ms: number): Promise<void> => new Promise((done) => window.setTimeout(done, ms))
 
 /**
  * A new version downloads in the background, as a new service worker. When it
@@ -68,6 +87,11 @@ export function watchForUpdates(given: UpdateHooks): void {
         await swapToNewest(reg)
       }
       webWaiting = { worker, update }
+      // Found as Nook opened, and nothing would be lost: the new version loads now, with no question.
+      if ((starting() || worker === foundAtStart) && hooks.idle()) {
+        void update()
+        return
+      }
       // In the desktop app, a desktop update on its way goes first, and takes this one with it.
       if (!desktopFirst && (await desktopComing())) {
         window.setTimeout(() => {
@@ -91,13 +115,20 @@ export function watchForUpdates(given: UpdateHooks): void {
     }
 
     offerWorker = offer
-    if (reg.waiting) offer(reg.waiting)
-    reg.addEventListener('updatefound', () => {
-      const worker = reg.installing
+    const watch = (worker: ServiceWorker | null): void => {
+      // A slow download that began at the start still loads by itself when it is in.
+      if (worker && starting()) foundAtStart = worker
       worker?.addEventListener('statechange', () => {
         if (worker.state === 'installed') offer(worker)
       })
-    })
+    }
+    if (reg.waiting) offer(reg.waiting)
+    // The browser may have found it already, as the page loaded.
+    watch(reg.installing)
+    reg.addEventListener('updatefound', () => watch(reg.installing))
+    // The start looks too, and the loading screen waits a moment for it, so an old version never shows.
+    // After the watches: a new version that comes in is offered, and so loads, before the screen can go.
+    if (navigator.serviceWorker.controller && starting()) holdBoot(lookAtStart(reg))
     const check = (): void => {
       if (reg.waiting) offer(reg.waiting)
       void reg.update().catch(() => undefined)
@@ -154,6 +185,25 @@ async function swapToNewest(reg: ServiceWorkerRegistration): Promise<void> {
   newest.postMessage({ type: 'nook-update' })
   // The swap reloads the page. Should the browser never say it swapped, reload anyway.
   window.setTimeout(() => window.location.reload(), SWAP_WAIT_MS)
+}
+
+/**
+ * Asks the server for a new version as the page opens, and waits a moment for it to download.
+ * When it has, the offer loads it at once. A slower one shows the old version first, and loads when it has.
+ */
+async function lookAtStart(reg: ServiceWorkerRegistration): Promise<void> {
+  if (reg.waiting) return
+  // Chrome answers update() only once the new version has downloaded, so its start is heard as it is found.
+  const coming = await new Promise<ServiceWorker | null>((done) => {
+    if (reg.installing) return done(reg.installing)
+    reg.addEventListener('updatefound', () => done(reg.installing), { once: true })
+    reg.update().then(
+      () => done(reg.installing),
+      () => done(null),
+    )
+    window.setTimeout(() => done(null), START_LOOK_MS)
+  })
+  if (coming) await Promise.race([settled(coming), wait(START_FETCH_MS)])
 }
 
 /** Waits until a worker has its files, or has given up. */

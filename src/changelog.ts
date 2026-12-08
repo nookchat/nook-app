@@ -17,6 +17,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-08-4',
+    title: 'Always the newest Nook',
+    items: [
+      'Open Nook and it loads the newest version for you, so you do not have to click Update now first.',
+    ],
+  },
+  {
     id: '2026-12-08-3',
     title: 'Name your bot, and a search that starts somewhere',
     items: [

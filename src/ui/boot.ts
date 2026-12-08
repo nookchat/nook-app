@@ -18,6 +18,10 @@ const template = first?.cloneNode(true) as HTMLElement | undefined
 let screen: HTMLElement | null = first
 let reached = 0
 let saying = ''
+/** An update reloads from this screen: the start must not take it away first. */
+let reloading = false
+/** What the screen waits for before it goes, such as a look for a new version. */
+let held: Promise<unknown> = Promise.resolve()
 
 function readUpdating(): boolean {
   try {
@@ -29,7 +33,7 @@ function readUpdating(): boolean {
 }
 
 /** A reload into an update keeps saying so, whatever the steps are. */
-const updating = readUpdating()
+let updating = readUpdating()
 
 function say(words: string): void {
   const line = screen?.querySelector<HTMLElement>('.boot-say')
@@ -54,10 +58,24 @@ export function bootStep(percent: number, words?: string): void {
   if (words && !updating) say(words)
 }
 
-/** Full, then gone. */
+/** The screen stays until `until` settles, or until the start's longest wait is up. */
+export function holdBoot(until: Promise<unknown>): void {
+  held = Promise.all([held, until.catch(() => undefined)])
+}
+
+/** Full, then gone, once what holds it has settled. */
 export function bootDone(): void {
+  const waitFor = held
+  void waitFor.then(() => {
+    // Held again meanwhile: wait for that too.
+    if (held === waitFor) takeAway()
+    else bootDone()
+  })
+}
+
+function takeAway(): void {
   const going = screen
-  if (!going) return
+  if (!going || reloading) return
   screen = null
   try {
     sessionStorage.removeItem(UPDATING_KEY)
@@ -86,6 +104,14 @@ export function showBoot(words: string, restart = false): void {
   } catch {
     /* storage blocked: the new version says Loading */
   }
+  reloading = true
+  // Still on screen from the start: it stays, and says what happens now.
+  if (screen) {
+    updating = true
+    saying = ''
+    say(words)
+    return
+  }
   if (!template || document.getElementById('boot')) return
   const again = template.cloneNode(true) as HTMLElement
   again.querySelector('.boot-say')!.textContent = words
@@ -96,4 +122,4 @@ export function showBoot(words: string, restart = false): void {
   for (const [at, percent] of [[60, 35], [700, 60], [2000, 80]]) window.setTimeout(() => bootStep(percent), at)
 }
 
-if (first) window.setTimeout(bootDone, MOST_MS)
+if (first) window.setTimeout(takeAway, MOST_MS)
