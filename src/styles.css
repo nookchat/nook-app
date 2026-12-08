@@ -4250,8 +4250,12 @@ input[type="text"].space-search.mirrored::selection {
   padding-bottom: 10px;
 }
 
-.chat-row:hover {
-  background: var(--hover);
+/* Only a pointer that hovers lights a row. On a phone a finger that lands on a row to scroll
+   gives it :hover, and the row stayed lit as the chat slid under it. */
+@media (hover: hover) {
+  .chat-row:hover {
+    background: var(--hover);
+  }
 }
 
 .chat-log > .chat-row:first-child {
@@ -4342,8 +4346,10 @@ input[type="text"].space-search.mirrored::selection {
   box-shadow: inset 2px 0 0 var(--accent);
 }
 
-.chat-row.calls-me:hover {
-  background: var(--accent-soft);
+@media (hover: hover) {
+  .chat-row.calls-me:hover {
+    background: var(--accent-soft);
+  }
 }
 
 /* The message you are replying to, or editing, lit while you write. */
@@ -4378,9 +4384,14 @@ input[type="text"].space-search.mirrored::selection {
   opacity: 0;
 }
 
-.chat-row:hover .chat-at.on-hover,
 .chat-row:focus-within .chat-at.on-hover {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .chat-row:hover .chat-at.on-hover {
+    opacity: 1;
+  }
 }
 
 .chat-edited {
@@ -7038,8 +7049,10 @@ button.search-kind.on:hover:not(:disabled) {
   cursor: pointer;
 }
 
-.search-card:hover {
-  border-color: var(--border-strong);
+@media (hover: hover) {
+  .search-card:hover {
+    border-color: var(--border-strong);
+  }
 }
 
 .search-card .chat-who > .avatar {
@@ -8712,10 +8725,16 @@ input[type="text"].gif-search {
   cursor: pointer;
 }
 
-.pin-card:hover,
 .pin-card:focus-visible {
   border-color: var(--border-strong);
   background: var(--bg);
+}
+
+@media (hover: hover) {
+  .pin-card:hover {
+    border-color: var(--border-strong);
+    background: var(--bg);
+  }
 }
 
 .pin-card .chat-who > .avatar {
