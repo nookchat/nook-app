@@ -161,7 +161,7 @@ try {
     await openSearch(page)
     await page.fill(SEARCH, query)
     await page.waitForTimeout(350)
-    return page.$$eval('.search-hit', (els) => els.map((e) => e.textContent))
+    return page.$$eval('.search-card', (els) => els.map((e) => e.textContent))
   }
 
   check('a plain word still searches', (await hits('luna')).length === 1)

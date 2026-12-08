@@ -171,6 +171,63 @@ interface SearchQuery {
   has: string
 }
 
+/** What a search can keep to, by the chips over its results or by has: in the box. */
+type SearchKind = 'all' | 'text' | 'files' | 'pictures' | 'links' | 'code' | 'polls' | 'pinned'
+
+const SEARCH_KINDS: [SearchKind, string][] = [
+  ['all', 'All'],
+  ['text', 'Text'],
+  ['files', 'Files'],
+  ['pictures', 'Pictures'],
+  ['links', 'Links'],
+  ['code', 'Code'],
+  ['polls', 'Polls'],
+  ['pinned', 'Pinned'],
+]
+
+/** The words after has: for each kind; the first is the one the tip names. */
+const HAS_WORDS: Record<string, SearchKind> = {
+  text: 'text',
+  file: 'files',
+  files: 'files',
+  image: 'pictures',
+  images: 'pictures',
+  picture: 'pictures',
+  pictures: 'pictures',
+  video: 'pictures',
+  link: 'links',
+  links: 'links',
+  code: 'code',
+  poll: 'polls',
+  polls: 'polls',
+  pin: 'pinned',
+  pinned: 'pinned',
+}
+
+const VISUAL_FILE = /^(image|video)\//
+
+function isKind(m: Message, kind: SearchKind): boolean {
+  const files = m.files ?? []
+  switch (kind) {
+    case 'all':
+      return true
+    case 'text':
+      return !m.poll && files.length === 0 && m.text.trim().length > 0 && imageLinks(m.text).length === 0
+    case 'files':
+      return files.length > 0
+    case 'pictures':
+      return files.some((f) => VISUAL_FILE.test(f.type)) || imageLinks(m.text).length > 0
+    case 'links':
+      return /https?:\/\//.test(m.text)
+    case 'code':
+      return m.text.includes('`')
+    case 'polls':
+      return Boolean(m.poll)
+    case 'pinned':
+      return Boolean(m.pinned)
+  }
+}
+
 const COMMANDS = [
   { name: 'me', note: 'Say what you are doing' },
   { name: 'dm', note: 'Write to one person', takesName: true, also: ['msg'] },
@@ -401,6 +458,7 @@ export class SpaceView {
   private searchWrap!: HTMLDivElement
   private searchResults!: HTMLDivElement
   private searchNames: HTMLDivElement | null = null
+  private searchKind: SearchKind = 'all'
   private pinsButton!: HTMLButtonElement
   private channelsButton!: HTMLButtonElement
   private peopleButton!: HTMLButtonElement
@@ -1359,7 +1417,6 @@ export class SpaceView {
           if (change.label !== undefined) await this.publish((c) => c.labelChannel(name, change.label!, voice))
           if (change.emoji !== undefined) await this.publish((c) => c.setChannelEmoji(name, change.emoji!, voice))
           if (change.topic !== undefined) await this.publish((c) => c.setTopic(name, change.topic!))
-          toast('Channel saved.', 'info')
           again('overview')
         },
         setNsfw: (on) => this.publish((c) => c.setNsfw(name, on)).then(() => undefined),
@@ -1456,13 +1513,11 @@ export class SpaceView {
         }
         saveDisplayName(next)
         this.rename(next)
-        toast('Name changed. It updates everywhere, including old messages.', 'info', 5000)
         return true
       }
       case 'topic': {
         if (needsAdmin()) return true
         void this.publish((c) => c.setTopic(this.channel, arg))
-        toast(arg ? 'Topic set.' : 'Topic cleared.', 'good')
         return true
       }
       case 'rename': {
@@ -1537,44 +1592,61 @@ export class SpaceView {
   private renderSearch(): void {
     const raw = this.searchInput.value.trim()
     clear(this.searchResults)
-    this.searchResults.classList.toggle('hidden', raw.length === 0)
+    const asking = raw.length > 0 || this.searchKind !== 'all'
+    const shown = asking || document.activeElement === this.searchInput
+    this.searchResults.classList.toggle('hidden', !shown)
     const chat = this.chat
-    if (!raw || !chat) return
+    if (!shown || !chat) return
 
-    const names = chat.log.names()
-    const hits = this.searchHits(chat, parseSearch(raw), names)
+    const q = parseSearch(raw)
+    const chips = h('div', { class: 'search-kinds', role: 'radiogroup', ariaLabel: 'Show' })
+    for (const [kind, label] of SEARCH_KINDS) {
+      const on = this.searchKind === kind
+      const chip = h('button', {
+        class: `search-kind${on ? ' on' : ''}`,
+        text: label,
+        role: 'radio',
+        // mousedown, so the box keeps the focus and the search stays open.
+        on: {
+          mousedown: (ev) => ev.preventDefault(),
+          click: () => {
+            this.searchKind = kind
+            this.renderSearch()
+          },
+        },
+      })
+      chip.setAttribute('aria-checked', String(on))
+      chips.append(chip)
+    }
+    this.searchResults.append(chips)
+    if (!asking) {
+      this.searchResults.append(
+        h('div', { class: 'search-note tiny faint', text: 'Type words to look for. from:alice, in:general and has:file narrow it down.' }),
+      )
+      return
+    }
+
+    const hits = this.searchHits(chat, q, chat.log.names())
     if (hits.length === 0) {
       this.searchResults.append(
-        h('div', { class: 'tiny faint', text: 'Nothing matches that.' }),
+        h('div', { class: 'search-note tiny faint', text: 'Nothing matches that.' }),
         h('div', {
-          class: 'tiny faint',
-          text: 'Try from:alice, in:general, has:link, has:image, has:code, has:poll.',
+          class: 'search-note tiny faint',
+          text: 'Try from:alice, in:general, has:file, has:image, has:link, has:code, has:poll.',
         }),
       )
       return
     }
     this.searchResults.append(
       h('div', {
-        class: 'tiny faint',
+        class: 'search-note tiny faint',
         text: `${hits.length}${hits.length === SEARCH_LIMIT ? '+' : ''} in this space`,
       }),
     )
+    const labels = new Map(chat.channelInfo().map((c) => [c.name, c.label]))
     for (const m of hits) {
-      const who = names.get(m.author) || shortKey(m.author)
-      this.searchResults.append(
-        h(
-          'button',
-          {
-            class: 'search-hit',
-            title: 'Go to it',
-            on: { click: () => this.goTo(m) },
-          },
-          [
-            h('span', { class: 'tiny faint', text: `#${m.channel} · ${who}` }),
-            h('span', { class: 'truncate', text: m.text }),
-          ],
-        ),
-      )
+      const where = `#${labels.get(m.channel) || m.channel}${m.inThread ? ' · thread' : ''}`
+      this.searchResults.append(this.chatPanel.searchCard(m, where, q.words, () => this.goTo(m)))
     }
   }
 
@@ -1592,11 +1664,8 @@ export class SpaceView {
           const label = (labels.get(m.channel) ?? m.channel).toLowerCase()
           if (!m.channel.startsWith(q.in) && !label.startsWith(q.in)) return false
         }
-        if (q.has === 'link' && !/https?:\/\//.test(m.text)) return false
-        if (q.has === 'image' && imageLinks(m.text).length === 0) return false
-        if (q.has === 'code' && !m.text.includes('`')) return false
-        if (q.has === 'poll' && !m.poll) return false
-        return true
+        if (q.has && HAS_WORDS[q.has] && !isKind(m, HAS_WORDS[q.has])) return false
+        return isKind(m, this.searchKind)
       })
       .sort((a, b) => b.lamport - a.lamport)
       .slice(0, SEARCH_LIMIT)
@@ -1614,6 +1683,7 @@ export class SpaceView {
 
   private closeSearch(): void {
     this.searchInput.value = ''
+    this.searchKind = 'all'
     this.searchResults.classList.add('hidden')
     clear(this.searchResults)
     this.closeSearchNames()
@@ -1925,10 +1995,7 @@ export class SpaceView {
   }
 
   private copyNote(note: NoteInfo): void {
-    navigator.clipboard.writeText(note.text).then(
-      () => toast('Copied.'),
-      () => toast('Could not copy that.', 'warn'),
-    )
+    navigator.clipboard.writeText(note.text).catch(() => toast('Could not copy that.', 'warn'))
   }
 
   private async deletePage(kind: PageKind, page: WhiteboardInfo): Promise<void> {
@@ -2395,8 +2462,6 @@ export class SpaceView {
       pin: (id, on) => void this.publish((c) => c.pin(id, on)),
       relocate: (id, channel) => {
         void this.publish((c) => c.relocate(id, channel))
-        const label = this.chat?.channelInfo().find((c) => c.name === channel)?.label || channel
-        toast(`Moved to ${label}.`)
       },
       vote: (id, choice) => void this.publish((c) => c.vote(id, choice)),
       rename: (name) => this.rename(name),
@@ -2562,12 +2627,17 @@ export class SpaceView {
           if (this.onSearchKey(ev as KeyboardEvent)) return
           if ((ev as KeyboardEvent).key === 'Escape') this.closeSearch()
         },
-        focus: () => this.searchWrap.classList.add('open'),
+        focus: () => {
+          this.searchWrap.classList.add('open')
+          this.renderSearch()
+        },
         blur: () => {
           this.closeSearchNames()
           window.setTimeout(() => {
-            if (!this.searchInput.value && document.activeElement !== this.searchInput) {
+            // A chip still picked keeps the search open, as words in the box do.
+            if (!this.searchInput.value && this.searchKind === 'all' && document.activeElement !== this.searchInput) {
               this.searchWrap.classList.remove('open')
+              this.renderSearch()
             }
           }, 150)
         },
@@ -2746,10 +2816,7 @@ export class SpaceView {
         const id = await chat.addHook(name.trim() || 'Webhook', channel)
         const made = find(id)
         if (made) {
-          await navigator.clipboard.writeText(linkOf(made)).then(
-            () => toast('Webhook made. Its link is copied: paste it where the app asks for a Discord webhook URL.'),
-            () => toast('Webhook made. Copy its link from the list.'),
-          )
+          await navigator.clipboard.writeText(linkOf(made)).catch(() => toast('Could not copy the link. Copy it from the list.', 'warn'))
         }
         reopen()
       },
@@ -2761,9 +2828,8 @@ export class SpaceView {
         await chat.dropHook(old.id)
         const made = find(fresh)
         if (made) {
-          await navigator.clipboard.writeText(linkOf(made)).then(
-            () => toast('New link copied. Paste it into every app that used the old one.'),
-            () => toast('New link made. Copy it from the list, and paste it into every app that used the old one.'),
+          await navigator.clipboard.writeText(linkOf(made)).catch(() =>
+            toast('Could not copy the new link. Copy it from the list, and paste it into every app that used the old one.', 'warn'),
           )
         }
         reopen()
@@ -2952,7 +3018,6 @@ export class SpaceView {
     )
     if (!ok) return
     await this.forget(false)
-    toast(this.server ? 'Left. It is off your list.' : 'Left, and forgotten on this device.', 'info')
   }
 
   private async deleteSpace(): Promise<void> {
@@ -2972,7 +3037,6 @@ export class SpaceView {
     // A moment for the close to reach connected peers before the connections go.
     await new Promise((done) => window.setTimeout(done, 400))
     await this.forget(true)
-    toast('Deleted. Everybody who is here, or who syncs later, loses it too.', 'info', 7000)
   }
 
   private async acceptClose(): Promise<void> {
@@ -3874,7 +3938,6 @@ export class SpaceView {
     const at = Date.now()
     const sig = await signClaim(['vmove', this.room.id, key, channel, at])
     void this.bus?.send({ type: 'vmove', to: peer.id, data: { channel, by, at, sig } })
-    toast(this.voice?.whereIs(peer.id) ? `Moved them to ${label}` : `Asked them to join ${label}`, 'good', 4000)
   }
 
   /** What a right click on somebody offers: only what you can do. What they do now is in their profile. */
@@ -4554,7 +4617,6 @@ export class SpaceView {
     )
     if (!ok) return
     await this.publish((c) => c.reset())
-    toast('The history is cleared.', 'good')
     this.draw()
   }
 

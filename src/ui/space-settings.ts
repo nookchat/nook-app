@@ -294,10 +294,7 @@ function soundboardPage(board: SoundboardActions): HTMLElement {
 }
 
 function copyLink(url: string): void {
-  navigator.clipboard.writeText(url).then(
-    () => toast('Link copied. Paste it where the app asks for a Discord webhook URL.'),
-    () => toast('Could not copy the link.', 'warn'),
-  )
+  navigator.clipboard.writeText(url).catch(() => toast('Could not copy the link.', 'warn'))
 }
 
 /** The webhooks, what they do, and what stops them. */

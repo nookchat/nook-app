@@ -12,6 +12,7 @@ import {
   closeEmojiPicker,
   emojiFor,
   emojiStartingWith,
+  noteEmoji,
   openEmojiPicker,
   placeNear,
   quickReactions,
@@ -34,6 +35,8 @@ import { emojiField, type FieldMark, REDRAW_FIELD } from './twemoji'
 
 const FALLBACK_REACTIONS = ['👍', '😂', '🔥', '❤️', '👀']
 const QUICK_ROW_LENGTH = 5
+/** The emoji you used last, at the start of a message's bar. */
+const BAR_REACTIONS = 3
 const GROUP_GAP = 5 * 60_000
 
 
@@ -221,6 +224,16 @@ function quickRow(): string[] {
     if (!out.includes(ch)) out.push(ch)
   }
   return out.slice(0, QUICK_ROW_LENGTH)
+}
+
+/** The last emoji you used, and the usual ones until you have used enough. */
+function barRow(): string[] {
+  const out: string[] = []
+  for (const ch of [...recentEmoji(), ...FALLBACK_REACTIONS]) {
+    if (out.length >= BAR_REACTIONS) break
+    if (!out.includes(ch)) out.push(ch)
+  }
+  return out
 }
 
 /** Picks on mousedown, because the blur that a click causes closes the list first. */
@@ -1733,7 +1746,13 @@ export class ChatPanel {
             on: { click: () => parent && this.jump(parent.id) },
           },
           parent
-            ? [quoted, `: ${parent.text.slice(0, 60) || (parent.files?.length ? 'a file' : '')}`]
+            ? [
+                quoted,
+                ': ',
+                ...(parent.text.trim()
+                  ? replyPreview(parent.text, this.names, this.colourOf)
+                  : [parent.files?.length ? 'a file' : '']),
+              ]
             : ['a message that is gone'],
         ),
       )
@@ -1813,8 +1832,8 @@ export class ChatPanel {
               click: () => {
                 const mine = people.has(this.me)
                 // The last one of it, and it is yours: it pops like a balloon before it goes.
-                if (mine && people.size === 1) popChip(chip, () => this.actions?.react(m.id, emoji, false))
-                else this.actions?.react(m.id, emoji, !mine)
+                if (mine && people.size === 1) popChip(chip, () => this.react(m.id, emoji, false))
+                else this.react(m.id, emoji, !mine)
               },
             },
           },
@@ -1840,7 +1859,7 @@ export class ChatPanel {
     const actions = (): void => {
       if (this.actionsFor.get(row) !== actions) return
       this.actionsFor.delete(row)
-      line.append(this.rowActions(m, mine))
+      line.append(this.rowActions(m, mine, row))
     }
     this.actionsFor.set(row, actions)
     row.addEventListener('pointerenter', actions, { once: true })
@@ -1956,6 +1975,39 @@ export class ChatPanel {
       if (m.files?.length) line.append(attachmentBlock(m.files, this.files))
       if (withCard) this.attachPreview(line, m.text, links)
     }
+  }
+
+  /**
+   * A message found by search, drawn as the log draws it: the name, the styled words, the
+   * pictures and the files. The words looked for are marked, and a click goes to the message.
+   */
+  searchCard(m: Message, where: string, words: string, open: () => void): HTMLElement {
+    const who = m.name || shortKey(m.author)
+    const name = h('span', { class: 'chat-name', text: who })
+    name.style.setProperty('--hue', String(spaceHue(m.author)))
+    const colour = this.colourOf(m.author)
+    if (colour) name.style.color = roleInk(colour)
+    const line = h('div', { class: 'chat-line search-card-body' })
+    this.drawBody(m, line, who, false)
+    if (words) markWords(line, words)
+    const jump = h('button', { class: 'ghost small search-card-jump', text: 'Jump', on: { click: open } })
+    const card = h('div', { class: 'search-card' }, [
+      h('div', { class: 'chat-who' }, [
+        avatarOf(m.author, m.name ?? '', this.avatars.get(m.author) ?? '', 32),
+        name,
+        h('span', { class: 'search-card-where', text: where }),
+        h('span', { class: 'chat-at', text: `${DAY.format(m.at)} ${CLOCK.format(m.at)}` }),
+        m.pinned ? pinMark() : null,
+        jump,
+      ]),
+      line,
+    ])
+    // A click on the words goes to the message. A link, a button, a picture or a player does its own thing.
+    card.addEventListener('click', (ev) => {
+      if ((ev.target as Element).closest('a, button, input, video, audio, img, .spoiler-box, [data-who]')) return
+      open()
+    })
+    return card
   }
 
   /** A pinned message as it was said, for the list behind the pin button. */
@@ -2148,24 +2200,42 @@ export class ChatPanel {
     row.classList.add('found')
   }
 
-  private rowActions(m: Message, mine: boolean): HTMLElement {
+  /** Reacts, or takes a reaction back. An emoji you react with goes first in your recent ones. */
+  private react(id: string, emoji: string, on: boolean): void {
+    if (on) noteEmoji(emoji)
+    this.actions?.react(id, emoji, on)
+  }
+
+  private rowActions(m: Message, mine: boolean, row: HTMLElement): HTMLElement {
     const bar = h('div', { class: 'chat-actions' })
-    if (this.canPin) {
-      bar.append(
-        withTip(
-          h(
-            'button',
-            {
-              class: m.pinned ? 'on' : '',
-              ariaLabel: m.pinned ? 'Unpin' : 'Pin',
-              on: { click: () => this.actions?.pin(m.id, !m.pinned) },
-            },
-            [icon('pin', 19)],
+    const reacted = (emoji: string): boolean => m.reactions.get(emoji)?.has(this.me) === true
+    const recent = h('span', { class: 'chat-actions-recent' })
+    let shown = ''
+    // The bar is made once a row, but the emoji you used last can change: each visit looks again.
+    const fill = (): void => {
+      const list = barRow()
+      const key = list.map((e) => `${e}${reacted(e) ? '+' : ''}`).join(' ')
+      if (key === shown) return
+      shown = key
+      clear(recent)
+      for (const emoji of list) {
+        const words = reacted(emoji) ? `Take back ${emoji}` : `React with ${emoji}`
+        recent.append(
+          withTip(
+            h('button', {
+              class: `chat-actions-emoji${reacted(emoji) ? ' on' : ''}`,
+              text: emoji,
+              ariaLabel: words,
+              on: { click: () => this.react(m.id, emoji, !reacted(emoji)) },
+            }),
+            words,
           ),
-          m.pinned ? 'Unpin' : 'Pin',
-        ),
-      )
+        )
+      }
     }
+    fill()
+    row.addEventListener('pointerenter', fill)
+    row.addEventListener('focusin', fill)
     const react = h(
       'button',
       {
@@ -2175,6 +2245,7 @@ export class ChatPanel {
       [icon('smile', 19)],
     )
     bar.append(
+      recent,
       withTip(react, 'Add reaction'),
       withTip(
         h('button', { ariaLabel: 'Reply', on: { click: () => this.startReply(m) } }, [icon('reply', 19)]),
@@ -2197,6 +2268,26 @@ export class ChatPanel {
           h('button', { ariaLabel: 'Edit', on: { click: () => this.startEdit(m) } }, [icon('edit', 18)]),
           'Edit',
         ),
+      )
+    }
+    if (this.canPin) {
+      bar.append(
+        withTip(
+          h(
+            'button',
+            {
+              class: m.pinned ? 'on' : '',
+              ariaLabel: m.pinned ? 'Unpin' : 'Pin',
+              on: { click: () => this.actions?.pin(m.id, !m.pinned) },
+            },
+            [icon('pin', 19)],
+          ),
+          m.pinned ? 'Unpin' : 'Pin',
+        ),
+      )
+    }
+    if (mine) {
+      bar.append(
         actionDivider(),
         withTip(
           h(
@@ -2280,7 +2371,7 @@ export class ChatPanel {
           on: {
             click: () => {
               closeMenu()
-              this.actions?.react(m.id, emoji, !reacted(emoji))
+              this.react(m.id, emoji, !reacted(emoji))
             },
           },
         }),
@@ -2297,7 +2388,7 @@ export class ChatPanel {
             anchor: line,
             title: 'React to this message',
             sticky: true,
-            onPick: (emoji) => this.actions?.react(m.id, emoji, !reacted(emoji)),
+            onPick: (emoji) => this.react(m.id, emoji, !reacted(emoji)),
           }),
       },
       'line',
@@ -2329,10 +2420,7 @@ export class ChatPanel {
         label: 'Copy text',
         lead: lead('copy'),
         run: () => {
-          navigator.clipboard.writeText(m.text).then(
-            () => toast('Copied.'),
-            () => toast('Could not copy that.', 'warn'),
-          )
+          navigator.clipboard.writeText(m.text).catch(() => toast('Could not copy that.', 'warn'))
         },
       })
     }
@@ -2402,7 +2490,7 @@ export class ChatPanel {
     this.quickFor = anchor
     const reacted = (emoji: string): boolean => m.reactions.get(emoji)?.has(this.me) === true
     const toggle = (emoji: string): void => {
-      this.actions?.react(m.id, emoji, !reacted(emoji))
+      this.react(m.id, emoji, !reacted(emoji))
     }
 
     const row = h('div', { class: 'emoji-quick' })
@@ -2490,12 +2578,12 @@ export class ChatPanel {
     clear(this.replyBar)
     this.replyBar.classList.remove('hidden')
     this.replyBar.dataset.kind = kind
-    const quote = m.text.replace(/\s+/g, ' ').trim() || (m.files?.length ? 'A file' : '')
+    const quote = m.text.trim() ? replyPreview(m.text, this.names, this.colourOf) : m.files?.length ? ['A file'] : []
     this.replyBar.append(
       h('span', { class: 'chat-replying-icon' }, [icon(kind === 'reply' ? 'reply' : 'edit', 16)]),
       h('span', { class: 'chat-replying-words grow' }, [
         h('span', { class: 'chat-replying-what truncate' }, label),
-        quote && kind === 'reply' ? h('span', { class: 'chat-replying-quote truncate', text: quote }) : null,
+        quote.length && kind === 'reply' ? h('span', { class: 'chat-replying-quote truncate' }, quote) : null,
       ]),
       h('span', { class: 'chat-replying-key tiny faint', text: 'Esc to cancel' }),
       h(
@@ -2912,6 +3000,68 @@ function anchorTo(href: string, label: Node[]): HTMLAnchorElement {
   anchor.target = '_blank'
   anchor.rel = 'noopener noreferrer'
   return anchor
+}
+
+/** Marks each place the words looked for show in a message's text, as search finds them. */
+function markWords(root: HTMLElement, words: string): void {
+  const wanted = words.toLowerCase()
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const found: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeValue?.toLowerCase().includes(wanted)) found.push(node as Text)
+  }
+  for (const node of found) {
+    const text = node.nodeValue ?? ''
+    const lower = text.toLowerCase()
+    const parts: Node[] = []
+    let at = 0
+    for (let hit = lower.indexOf(wanted); hit !== -1; hit = lower.indexOf(wanted, at)) {
+      if (hit > at) parts.push(document.createTextNode(text.slice(at, hit)))
+      parts.push(h('mark', { class: 'search-mark', text: text.slice(hit, hit + wanted.length) }))
+      at = hit + wanted.length
+    }
+    if (at < text.length) parts.push(document.createTextNode(text.slice(at)))
+    node.replaceWith(...parts)
+  }
+}
+
+/** The start of a message on one line: a heading, a quote or a list item loses its mark. */
+const LINE_MARK_RE = /^\s*(#{1,6}\s+|>\s?|[-*+]\s+|\d{1,9}[.)]\s+)/
+const PREVIEW_LINES = 12
+const PREVIEW_CHARS = 400
+
+/**
+ * A message on one line, with its bold, its code and its mentions, as it shows over a reply. It
+ * sits in a button: its links and mentions are only words here, and its spoilers stay hidden.
+ */
+function replyPreview(text: string, names: Map<string, string>, colourOf: ColourOf): Node[] {
+  const out: Node[] = []
+  let code = false
+  let left = PREVIEW_CHARS
+  for (const raw of text.split('\n').slice(0, PREVIEW_LINES)) {
+    if (left <= 0) break
+    if (/^\s*(```|~~~)/.test(raw)) {
+      code = !code
+      continue
+    }
+    const line = raw.trim()
+    if (!line) continue
+    if (out.length) out.push(document.createTextNode(' '))
+    if (code) out.push(h('code', { text: line.slice(0, left) }))
+    else {
+      const words = line.replace(LINE_MARK_RE, '').replace(/\|\|[\s\S]+?\|\|/g, '▮▮▮▮')
+      out.push(...formatLine(words.slice(0, left), names, '', colourOf, 'reply', NO_SPOILER_HOOKS, { n: 0 }))
+    }
+    left -= line.length
+  }
+  const box = h('span', {}, out)
+  for (const a of box.querySelectorAll('a')) a.replaceWith(h('span', { class: 'chat-reply-link' }, [...a.childNodes]))
+  for (const tag of box.querySelectorAll('[data-who]')) {
+    tag.removeAttribute('data-who')
+    tag.removeAttribute('tabindex')
+    tag.removeAttribute('role')
+  }
+  return [...box.childNodes]
 }
 
 /** One line of words with the chat's styles, for a topic, a status or an intro: no mentions, no blocks. */

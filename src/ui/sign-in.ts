@@ -17,7 +17,8 @@ interface Taker {
 /** Makes this device the account a bundle holds, after asking when it would replace one. */
 async function become(bundle: Bundle): Promise<boolean> {
   if (!(await mayReplace(bundle.n || 'the person in this account'))) return false
-  restart(adoptBundle(bundle))
+  adoptBundle(bundle)
+  restart()
   return true
 }
 
@@ -135,9 +136,9 @@ export function receiveCode(): Taker & { start(): void } {
           start()
           return
         }
-        const name = adoptBundle(bundle)
+        adoptBundle(bundle)
         await sayLinked({ code: mine.bare, server: mine.server }, true)
-        restart(name)
+        restart()
       },
       (err: unknown) => {
         if (waiting !== mine) return
@@ -239,7 +240,6 @@ export function signInCard(): HTMLElement {
         make.disabled = true
         try {
           await makePasskey()
-          toast('Passkey made. On a new device, choose Sign in with a passkey.', 'good', 6000)
         } catch (err) {
           toast(err instanceof Error ? err.message : 'The passkey could not be made.', 'bad', 7000)
         }

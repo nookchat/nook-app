@@ -17,6 +17,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-08',
+    title: 'Quicker reactions, and a search that shows more',
+    items: [
+      'Point at a message, and the three emoji you used last are first in its bar. One click reacts.',
+      'A reply shows the message it answers with its bold, its code and its mentions.',
+      'Search shows each message as the chat does, with its pictures and files. Chips keep it to text, files, pictures, links, code, polls or pins.',
+      'Fewer pop-ups: Nook tells you when something goes wrong, not each time it goes right.',
+    ],
+  },
+  {
     id: '2026-12-07-4',
     title: 'Richer messages, and a Claude that does more',
     items: [

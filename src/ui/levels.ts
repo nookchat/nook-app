@@ -162,7 +162,7 @@ export function levelsEditor(options: LevelsOptions): HTMLElement {
       const saveButton = h('button', { class: 'primary', text: 'Save' })
       saveButton.addEventListener('click', () => {
         const next = stated()
-        if (next) void save(next).then(() => toast(`${next.name} saved.`, 'good'))
+        if (next) void save(next)
       })
       name.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter') saveButton.click()

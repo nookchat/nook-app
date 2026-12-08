@@ -31,7 +31,6 @@ async function leave(room: string, server: string, name: string): Promise<void> 
   const book = bookFor(server)
   await book.forget(room)
   await book.flush()
-  toast('Left. It is off your list.', 'info')
 }
 
 export async function spaceList(actions: SpaceListActions): Promise<HTMLElement> {
@@ -190,7 +189,6 @@ function addServerCard(actions: SpaceListActions): HTMLElement {
       return
     }
     addServer(url, true)
-    toast('Server added. You can make a space now.', 'good')
     actions.refresh()
   }
   add.addEventListener('click', () => void submit())

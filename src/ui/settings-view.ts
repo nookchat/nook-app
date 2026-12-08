@@ -52,7 +52,6 @@ export function settingsView(actions: SettingsActions): HTMLElement {
     }
     saveDisplayName(next)
     actions.rename(next)
-    toast('Name saved.', 'info')
   }
   save.addEventListener('click', commit)
   name.addEventListener('keydown', (ev) => {
@@ -242,7 +241,6 @@ export function settingsView(actions: SettingsActions): HTMLElement {
         addRow.classList.add('hidden')
         addOpen.classList.remove('hidden')
         drawServers()
-        toast('Server added.', 'good')
       },
     },
   })

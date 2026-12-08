@@ -244,10 +244,10 @@ try {
   await openSearch(alice)
   await alice.fill('input[aria-label="Search this space"]', 'luna')
   await alice.waitForTimeout(400)
-  const hits = await alice.$$eval('.search-hit', (els) => els.map((e) => e.textContent))
+  const hits = await alice.$$eval('.search-card', (els) => els.map((e) => e.textContent))
   check('search finds a message inside a thread', hits.length === 1 && hits[0].includes('or Luna'), JSON.stringify(hits))
 
-  await alice.click('.search-hit')
+  await alice.click('.search-card .chat-text')
   await alice.waitForTimeout(600)
   const landed = await alice.$eval('.chat-head .eyebrow', (el) => el.textContent)
   check('and clicking it takes you to where it was said', landed === 'Thread in #general', landed)

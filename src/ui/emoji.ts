@@ -355,7 +355,8 @@ export function recentEmoji(): string[] {
   }
 }
 
-function noteEmoji(ch: string): void {
+/** Puts an emoji first in the recent ones: picked here, or used to react. */
+export function noteEmoji(ch: string): void {
   try {
     const next = [ch, ...recentEmoji().filter((e) => e !== ch)].slice(0, RECENT_MAX)
     localStorage.setItem(RECENT_KEY, JSON.stringify(next))

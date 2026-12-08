@@ -141,9 +141,11 @@ try {
     first: el.querySelector('.emoji-cell')?.textContent,
     cells: el.querySelectorAll('.emoji-cell').length,
   }))
+  // A reaction from the quick row counts as a use too: the one used last comes first.
+  const usedLast = two.find((r) => !r.startsWith('👍'))?.split(' ')[0]
   check(
-    'the full picker has a tab per group, and the emoji you used come first, under Recent',
-    picker.tabs > 5 && picker.labels[0] === 'Recent' && picker.labels[1] === 'Smileys' && picker.first === '👍' && picker.cells > 500,
+    'the full picker has a tab per group, and the emoji you used last come first, under Recent',
+    picker.tabs > 5 && picker.labels[0] === 'Recent' && picker.labels[1] === 'Smileys' && picker.first === usedLast && picker.cells > 500,
     JSON.stringify(picker),
   )
   await page.click('.emoji-tab[aria-label="Food"]')

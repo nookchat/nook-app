@@ -70,8 +70,7 @@ export function dialog(title: string, body: HTMLElement[], onClose?: () => void)
   return close
 }
 
-export function restart(name: string): void {
-  toast(name ? `Linked. Starting again as ${name}.` : 'Linked. Starting again.', 'good', 3000)
+export function restart(): void {
   window.setTimeout(() => window.location.replace(`${window.location.origin}${window.location.pathname}`), 900)
 }
 
@@ -195,10 +194,7 @@ export function showLinkCode(): void {
   const watch = (offer: Offer): void => {
     stopWatching()
     stopWatching = watchLink(offer, (state) => {
-      if (!open) {
-        if (state === 'linked') toast('Linked. Your other device is you now.', 'good')
-        return
-      }
+      if (!open) return
       const news = linkNews(state, showLinkCode, close)
       if (!news) return
       // The code is used: no time is left to count.
@@ -320,7 +316,6 @@ export function showBackup(onSaved?: () => void): void {
       try {
         localStorage.setItem(SAVED_KEY, new Date().toISOString())
       } catch {}
-      toast(password.value ? 'Backup saved, with its password.' : 'Backup saved. Keep it somewhere private.', 'good', 5000)
       onSaved?.()
       close()
     } catch (err) {
@@ -367,7 +362,8 @@ export function backupTaker(): Taker & { take(file: File): void } {
     if (!seen || !(await mayReplace(seen.name || 'the person in the backup'))) return
     go.disabled = true
     try {
-      restart(await restoreBackup(text, password.value))
+      await restoreBackup(text, password.value)
+      restart()
     } catch (err) {
       toast(err instanceof Error ? err.message : 'That backup would not open.', 'bad', 7000)
       go.disabled = false
@@ -482,10 +478,10 @@ export function linkTaker(done?: () => void): Taker {
     go.disabled = true
     go.textContent = 'Linking…'
     try {
-      const name = await takeOffer(offer)
+      await takeOffer(offer)
       stop()
       done?.()
-      restart(name)
+      restart()
     } catch (err) {
       toast(err instanceof Error ? err.message : 'That did not work.', 'bad', 7000)
       // The code may wait on another server: ask for it now.
@@ -603,7 +599,7 @@ export async function linkFromAddress(mount: HTMLElement): Promise<boolean> {
     if (!yes) return false
     const name = adoptBundle(bundle)
     words.textContent = name ? `Linked. Welcome back, ${name}.` : 'Linked.'
-    restart(name)
+    restart()
     return true
   } catch (err) {
     clean()
