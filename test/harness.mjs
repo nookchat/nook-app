@@ -54,9 +54,10 @@ export async function answer(page, text) {
   await box.press('Enter')
 }
 
-export async function launch({ args = [], named = true, ...options } = {}) {
+export async function launch({ args = [], named = true, askToOpen = false, ...options } = {}) {
   const browser = await chromium.launch({ executablePath: CHROME, headless: HEADLESS, args: [...args, FAKE_SPEAKER], ...options })
   silenceEveryone(browser)
+  if (!askToOpen) openLinksHere(browser)
   return named ? nameEveryone(browser) : browser
 }
 
@@ -75,6 +76,23 @@ export function silenceEveryone(browser) {
       } catch {
         /* already quiet */
       }
+    })
+    return context
+  }
+  browser.newPage = async (...args) => (await browser.newContext(...args)).newPage()
+  return browser
+}
+
+/**
+ * A space link opened in a browser on a computer first offers the desktop app. Every check opens
+ * links in the browser, as if it had chosen that and asked to keep the choice.
+ */
+export function openLinksHere(browser) {
+  const newContext = browser.newContext.bind(browser)
+  browser.newContext = async (...args) => {
+    const context = await newContext(...args)
+    await context.addInitScript(() => {
+      if (!localStorage.getItem('nook.open-in.v1')) localStorage.setItem('nook.open-in.v1', 'browser')
     })
     return context
   }

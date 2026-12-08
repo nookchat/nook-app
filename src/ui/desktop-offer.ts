@@ -1,7 +1,7 @@
 import { h } from './dom'
 import { icon } from './icons'
 
-const RELEASES = 'https://github.com/nookchat/nook-app/releases/latest'
+export const RELEASES = 'https://github.com/nookchat/nook-app/releases/latest'
 
 /** The computer this browser is on, for the button, or null on a phone or tablet, which has no desktop app. */
 export function desktopOs(): string | null {

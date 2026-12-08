@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-08-7',
+    title: 'Open space links in the app',
+    items: [
+      'Open a space link in a browser on your computer, and Nook asks if you want it in the Nook app or in the browser.',
+      'Tick Remember my choice, and the next link goes straight where you want it.',
+    ],
+  },
+  {
     id: '2026-12-08-6',
     title: 'Links to messages',
     items: [

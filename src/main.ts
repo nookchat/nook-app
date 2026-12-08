@@ -424,6 +424,11 @@ async function start(): Promise<void> {
     bootDone()
     if (await linkFromAddress(mount)) return
   }
+  // A space link in a browser on a computer: the desktop app can open it instead.
+  if (linked) {
+    const { offerApp } = await import('./ui/open-in-app')
+    await offerApp(mount)
+  }
   // Somebody who signs up now has nothing new to see in What's new: all of it is new.
   const fresh = !nameChosen()
   if (fresh) {
