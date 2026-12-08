@@ -10666,3 +10666,79 @@ button.space-bar-item:hover:not(:disabled) {
 .home-hero {
   padding-top: 16px;
 }
+
+/* ------------------------------------------------------------------------------------------------
+   Nested corners. A rounded thing inside a rounded box keeps the box's curve: its radius is the
+   box's radius less the room between their edges, the padding and the border. Each line says
+   the sum it makes.
+   ------------------------------------------------------------------------------------------------ */
+
+/* Menus, and the pins and the profile in them: 14 - 6 - 1. */
+.menu {
+  --in-menu-radius: calc(var(--radius-md) - 7px);
+}
+
+/* Search results: 14 - 8 - 1. */
+.search-results {
+  --in-menu-radius: calc(var(--radius-md) - 9px);
+}
+
+/* A message's bar is made round enough for its buttons: 6 + 3 + 1. */
+.chat-actions {
+  border-radius: calc(var(--icon-btn-radius-small) + 4px);
+}
+
+/* The list of names after @ or from:: 14 - 4 - 1. */
+.mention-option {
+  border-radius: calc(var(--radius-md) - 5px);
+}
+
+/* The emoji picker: 14 - 8 - 1. */
+input[type="text"].emoji-search,
+.emoji-tab,
+.emoji-cell {
+  border-radius: calc(var(--radius-md) - 9px);
+}
+
+/* The quick row of reactions: 14 - 3 - 1. */
+.emoji-quick .chat-react {
+  border-radius: calc(var(--radius-md) - 4px);
+}
+
+/* The GIF picker: 20 - 12 - 1. */
+input[type="text"].gif-search,
+.gif-tab,
+.gif-choice {
+  border-radius: calc(var(--radius-xl) - 13px);
+}
+
+/* The soundboard has more padding, so the box is rounder, not the sounds smaller: 20 - 10 - 1. */
+.sound-pop {
+  border-radius: var(--radius-xl);
+}
+
+.sound-cell,
+.sound-group-head {
+  border-radius: calc(var(--radius-xl) - 11px);
+}
+
+/* The bars over a screen share and a video: 16 - 4 - 1. */
+.surface-bar button,
+.vp-bar button {
+  border-radius: calc(var(--panel-radius) - 5px);
+}
+
+/* The bar of a voice note being recorded: 14 - 6 - 1. */
+.note-bar button {
+  border-radius: calc(var(--radius-md) - 7px);
+}
+
+/* The call card and your own card at the foot of the channels: 16 - 10, and 16 - 8. */
+.voice-bar button {
+  border-radius: calc(var(--radius-lg) - 10px);
+}
+
+.me-who,
+.me-panel button {
+  border-radius: calc(var(--radius-lg) - 8px);
+}
