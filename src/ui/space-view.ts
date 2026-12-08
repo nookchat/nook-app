@@ -12,8 +12,19 @@ import { gifs as serverGifs, preview, serverHasGifs } from '../net/server-api'
 import { formatSecret, newPass, roomLink, setLinkSecret, type Room } from '../room'
 import { HostPeer } from '../rtc/host-peer'
 import { ViewerPeer } from '../rtc/viewer-peer'
+import type { StatsSnapshot } from '../rtc/stats'
 import { NO_HARDWARE, probeHardwareEncoders, type HardwareProbe } from '../rtc/hardware'
 import { useServedIce } from '../rtc/config'
+import {
+  isIssue,
+  IssueWatch,
+  receivedIssue,
+  sentIssue,
+  sharerNotice,
+  viewerNotice,
+  SETTLE_MS as HEALTH_SETTLE_MS,
+  type StreamIssue,
+} from '../rtc/health'
 import { fetchIce, serverTag } from '../backend'
 import {
   availableCodecs,
@@ -103,6 +114,8 @@ import { VideoSurface } from './video-surface'
 const RECENT_MS = 14 * 24 * 60 * 60 * 1000
 const NO_TALKING = 'No talking in this channel: your mic stays off'
 const STATS_MS = 2000
+/** How often a sharer says again why a viewer's picture is below full quality, while it is. */
+const QUALITY_TELL_MS = 10_000
 /** After the history is in, how long a remembered channel may still turn up. */
 const RESUME_GIVE_UP_MS = 5000
 const SOUND_EVERY_MS = 120
@@ -156,6 +169,12 @@ interface StageTile {
   surface: VideoSurface
   tile: HTMLElement
   tag: HTMLElement
+  /** What the sharer last said is wrong with this stream, or null. */
+  told: StreamIssue | null
+  /** When the sharer last said it. */
+  toldAt: number
+  /** What this page sees wrong for itself, held steady. */
+  health: IssueWatch
 }
 
 interface LiveStream {
@@ -914,6 +933,14 @@ export class SpaceView {
         } else if (this.watchers.has(env.from)) {
           await this.watchers.get(env.from)?.onIce(data as unknown as RTCIceCandidateInit)
         }
+        return
+      }
+      case 'squality': {
+        // Only the sharer of a stream we watch can say what is wrong with it.
+        const entry = this.watched.get(env.from)
+        if (!entry?.peer) return
+        entry.told = isIssue(data.issue) ? data.issue : null
+        entry.toldAt = Date.now()
         return
       }
       case 'vmove': {
@@ -5002,7 +5029,7 @@ export class SpaceView {
     const tag = h('div', { class: 'stage-tag', text: mine ? 'You' : '' })
     const tile = h('div', { class: 'stage-tile' }, [surface.root, tag])
     this.stage.append(tile)
-    const entry: StageTile = { peer: null, surface, tile, tag }
+    const entry: StageTile = { peer: null, surface, tile, tag, told: null, toldAt: 0, health: new IssueWatch() }
     this.watched.set(id, entry)
     this.stage.classList.remove('hidden')
     return entry
@@ -5166,11 +5193,15 @@ export class SpaceView {
     else this.watch(this.selfId)
   }
 
-  private plan(watchers: number): QualityPlan {
+  /** budgetKbps defaults to the upload budget. Number.MAX_SAFE_INTEGER asks what the picture would use with no limit. */
+  private plan(
+    watchers: number,
+    budgetKbps = this.settings.budgetAuto ? this.uplink.estimateKbps : this.settings.budgetKbps,
+  ): QualityPlan {
     const s = this.capture?.video.getSettings()
     return planFor({
       mode: this.settings.mode,
-      budgetKbps: this.settings.budgetAuto ? this.uplink.estimateKbps : this.settings.budgetKbps,
+      budgetKbps,
       viewerCount: Math.max(1, watchers),
       width: s?.width ?? 1920,
       height: s?.height ?? 1080,
@@ -5194,16 +5225,23 @@ export class SpaceView {
     if (peers.length) {
       await Promise.all(peers.map((p) => p.sample()))
       const live = peers.filter((p) => p.state === 'connected' && p.stats.kbps > 0)
+      const ideal = this.plan(1, Number.MAX_SAFE_INTEGER).maxBitrateKbps
       if (live.length) {
+        // The viewer who loses least speaks for the upload: a full upload loses on every path,
+        // and one viewer on bad wifi must not lower the picture for all the others.
+        const least = live.reduce((a, b) => (b.stats.lossPct < a.stats.lossPct ? b : a)).stats
         this.uplink.observe({
-          demandKbps: this.plan(1).maxBitrateKbps * live.length,
+          demandKbps: ideal * live.length,
           sendingKbps: live.reduce((n, p) => n + p.stats.kbps + p.stats.audioKbps, 0),
           availableKbps: live.reduce((n, p) => n + p.stats.availableOutKbps, 0),
-          lossPct: live.reduce((n, p) => n + p.stats.lossPct, 0) / live.length,
+          lossPct: least.lossPct,
+          packets: least.packets,
         })
       }
       const plan = this.plan(peers.length)
       await Promise.all(peers.map((peer) => peer.setPlan(plan)))
+      // Made smaller on purpose, as the plan does below this, to fit the budget.
+      this.judgeViewers(peers, plan.maxBitrateKbps < ideal * 0.55)
     }
     this.showOwnStats(peers)
     // Each stream's stats at once, not one after the other.
@@ -5211,11 +5249,40 @@ export class SpaceView {
       [...this.watched].map(async ([id, entry]) => {
         if (id === this.selfId || !entry.peer) return
         const s = await entry.peer.sample()
+        this.showStreamHealth(entry, entry.peer, s)
         const size = s.height ? ` · ${s.height}p` : ''
         entry.tag.textContent = `${entry.tag.dataset.who ?? ''}${size}`
         entry.tile.title = `${s.width}x${s.height}, ${s.fps} fps, ${fmtKbps(s.kbps)}${s.codec ? `, ${s.codec}` : ''}`
       }),
     )
+  }
+
+  /**
+   * Why each viewer gets less than the full picture. Each viewer hears its own reason when it
+   * changes, and again now and then while there is one, in case a message went missing.
+   */
+  private judgeViewers(peers: HostPeer[], squeezed: boolean): void {
+    const now = Date.now()
+    const settled = peers.filter((p) => p.connectedAt > 0 && now - p.connectedAt >= HEALTH_SETTLE_MS)
+    const all = settled.map((p) => p.stats)
+    for (const peer of settled) {
+      const changed = peer.health.push(sentIssue(peer.stats, all, squeezed))
+      if (!changed && (peer.health.shown === null || now - peer.toldAt < QUALITY_TELL_MS)) continue
+      peer.toldAt = now
+      void this.bus?.send({ type: 'squality', to: peer.id, data: { issue: peer.health.shown } })
+    }
+  }
+
+  /** The note on a stream you watch: what its sharer says, or what this page sees for itself. */
+  private showStreamHealth(entry: StageTile, peer: ViewerPeer, s: StatsSnapshot): void {
+    const settled = peer.connectedAt > 0 && Date.now() - peer.connectedAt >= HEALTH_SETTLE_MS
+    entry.health.push(peer.state === 'disconnected' ? 'stalled' : settled ? receivedIssue(s) : null)
+    const own = entry.health.shown
+    // The sharer says a reason again while it lasts, so a quiet one has passed, even if the all clear went missing.
+    if (entry.told && Date.now() - entry.toldAt > QUALITY_TELL_MS * 2.5) entry.told = null
+    // Nothing at all coming is news the sharer cannot give. Otherwise the sharer knows more.
+    const issue = own === 'stalled' ? own : (entry.told ?? own)
+    entry.surface.setNotice(viewerNotice(issue, entry.tag.dataset.who || 'The sharer'))
   }
 
   /** Your own screen's tag: what the others get of it, as the encoder sends it, and what was captured. */
@@ -5225,6 +5292,14 @@ export class SpaceView {
     const s = this.capture?.video.getSettings()
     const captured = s?.width && s.height ? `Captured at ${s.width}x${s.height}` : ''
     const live = peers.filter((p) => p.state === 'connected' && p.stats.height > 0)
+    const names = this.peersById()
+    const viewers = peers
+      .filter((p) => p.state === 'connected')
+      .map((p) => {
+        const who = names.get(p.id)
+        return { name: who ? who.name || shortKey(who.key || p.id) : shortKey(p.id), issue: p.health.shown }
+      })
+    entry.surface.setNotice(sharerNotice(viewers))
     if (live.length === 0) {
       entry.tag.textContent = s?.height ? `You · ${Math.min(s.height, s.width ?? s.height)}p` : 'You'
       entry.tile.title = [captured, 'Nobody is watching yet, so nothing is sent.'].filter(Boolean).join('. ')

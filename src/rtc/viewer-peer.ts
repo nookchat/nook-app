@@ -14,6 +14,8 @@ export class ViewerPeer {
   readonly pc: RTCPeerConnection
   state: RTCPeerConnectionState = 'new'
   stats: StatsSnapshot = { ...EMPTY_STATS }
+  /** When the connection last came up, or 0. */
+  connectedAt = 0
 
   private readonly opts: ViewerPeerOptions
   private readonly tracker: StatsTracker
@@ -44,6 +46,7 @@ export class ViewerPeer {
 
     this.pc.onconnectionstatechange = () => {
       this.state = this.pc.connectionState
+      this.connectedAt = this.state === 'connected' ? Date.now() : 0
       if (this.state === 'failed') this.onFailure()
       opts.onChange()
     }

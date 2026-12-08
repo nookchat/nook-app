@@ -18,6 +18,7 @@ export type MsgType =
   | 'bye' // either side leaves
   | 'deny' // host refused the viewer, or the room is full
   | 'ping' // viewer keep alive, so the host can drop dead entries
+  | 'squality' // host to viewer: why the picture is below full quality, or null when it is not
   | 'moffer' // mesh handshake
   | 'manswer'
   | 'mice'

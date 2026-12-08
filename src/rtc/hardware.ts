@@ -1,6 +1,8 @@
 const WEBCODECS_IDS: Record<string, string> = {
   H265: 'hev1.1.6.L93.B0',
-  H264: 'avc1.42001f',
+  // Constrained Baseline, as WebRTC sends, at level 5.2. Level 3.1 (42001f) stops at 720p, so the
+  // check at 1080p always said no and the GPU encoder was never used.
+  H264: 'avc1.42e034',
   AV1: 'av01.0.04M.08',
   VP9: 'vp09.00.10.08',
   VP8: 'vp8',

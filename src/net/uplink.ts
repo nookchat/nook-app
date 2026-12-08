@@ -47,14 +47,28 @@ export interface Observation {
   /** What the encoders would use if the budget were unlimited. */
   demandKbps: number
   sendingKbps: number
-  /** What WebRTC reports the path will carry, summed over the viewers. */
+  /** What WebRTC reports the path will carry, summed over the viewers. 0 when the browser does not say. */
   availableKbps: number
+  /**
+   * The loss of the viewer who loses least. A full upload loses on every path, so one viewer on bad
+   * wifi must not make the picture worse for everybody else.
+   */
   lossPct: number
+  /** The packets behind lossPct. One lost packet of thirty, from a still screen, is no news. */
+  packets: number
 }
 
-const SETTLE_MS = 4000
+/** Under one sample apart, so a clean stream can grow at each sample. */
+const SETTLE_MS = 1500
+/** Each step up, with no loss. A cut to the floor is back at full quality in about 15 seconds. */
+const STEP_UP = 1.3
 const CONGESTED_SAMPLES = 2
-const LOSSY_PCT = 3
+const LOSSY_PCT = 5
+const CLEAN_PCT = 2
+/** Fewer packets than this in a sample, about a megabit a second, say nothing about loss. */
+const MIN_PACKETS = 150
+/** One cut takes away at most this much of the budget, however little was being sent. */
+const MOST_CUT = 0.3
 
 export class UplinkMeter {
   private kbps: number
@@ -78,26 +92,36 @@ export class UplinkMeter {
   /** True when the estimate moved. */
   observe(o: Observation, now = Date.now()): boolean {
     if (o.sendingKbps <= 0) return false
+    const counted = o.packets >= MIN_PACKETS
 
-    if (o.lossPct > LOSSY_PCT) {
+    if (counted && o.lossPct > LOSSY_PCT) {
       this.congested += 1
-      if (this.congested >= CONGESTED_SAMPLES) {
-        this.congested = 0
-        const next = clamp(o.sendingKbps * 0.8)
-        if (next < this.kbps) {
-          this.moveTo(next, now)
-          return true
-        }
-      }
-      return false
+      if (this.congested < CONGESTED_SAMPLES) return false
+      this.congested = 0
+      // A step down, never a fall to what a still screen happened to send.
+      const next = clamp(Math.max(o.sendingKbps * 0.85, this.kbps * (1 - MOST_CUT)))
+      if (next >= this.kbps) return false
+      this.moveTo(next, now)
+      return true
     }
     this.congested = 0
+    if (counted && o.lossPct > CLEAN_PCT) return false
 
+    // Grow only when the budget is what holds the picture back: the picture wants more, and what
+    // goes out is near the budget. A still screen sends little and proves nothing.
     if (o.demandKbps <= this.kbps * 0.9) return false
+    if (o.sendingKbps < this.kbps * 0.6) return false
     if (now - this.lastChange < SETTLE_MS) return false
-    if (o.availableKbps <= this.kbps * 1.1) return false
+    // The path says it carries clearly less than the budget: wait.
+    if (o.availableKbps > 0 && o.availableKbps < this.kbps * 0.9) return false
 
-    this.moveTo(clamp(Math.min(o.availableKbps, this.kbps * 1.25)), now)
+    // The browser's figure stays near what is sent, so it cannot be the only way up. With no loss
+    // a step a little past it is safe, and that is how a budget cut by loss comes back. Firefox
+    // gives no figure at all.
+    const probe = o.availableKbps > 0 ? Math.min(this.kbps * STEP_UP, o.availableKbps * 1.2) : this.kbps * STEP_UP
+    const next = clamp(Math.min(this.kbps * 1.5, Math.max(o.availableKbps, probe)))
+    if (next <= this.kbps) return false
+    this.moveTo(next, now)
     return true
   }
 

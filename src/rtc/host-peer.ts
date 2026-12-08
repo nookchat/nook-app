@@ -8,6 +8,7 @@ import {
   type Mode,
   type QualityPlan,
 } from './quality'
+import { IssueWatch } from './health'
 import { EMPTY_STATS, StatsTracker, type StatsSnapshot } from './stats'
 
 export interface HostPeerOptions {
@@ -30,6 +31,12 @@ export class HostPeer {
   state: RTCPeerConnectionState = 'new'
   stats: StatsSnapshot = { ...EMPTY_STATS }
   plan: QualityPlan | null = null
+  /** When the connection last came up, or 0. */
+  connectedAt = 0
+  /** Why this viewer gets less than the full picture, held steady. */
+  readonly health = new IssueWatch()
+  /** When the viewer was last told the reason. */
+  toldAt = 0
 
   private readonly opts: HostPeerOptions
   private readonly tracker: StatsTracker
@@ -68,6 +75,7 @@ export class HostPeer {
 
     this.pc.onconnectionstatechange = () => {
       this.state = this.pc.connectionState
+      this.connectedAt = this.state === 'connected' ? Date.now() : 0
       if (this.state === 'failed') this.onFailure()
       opts.onChange()
     }

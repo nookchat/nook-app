@@ -4,9 +4,13 @@ export interface StatsSnapshot {
   width: number
   height: number
   lossPct: number
+  /** Video packets in this sample: sent, or received and lost. A few packets make lossPct mean little. */
+  packets: number
   availableOutKbps: number
   codec: string
   audioKbps: number
+  /** Outbound only: why the encoder sends less than asked, as the browser says. none, cpu, bandwidth, other or ''. */
+  limit: string
 }
 
 export const EMPTY_STATS: StatsSnapshot = {
@@ -15,9 +19,11 @@ export const EMPTY_STATS: StatsSnapshot = {
   width: 0,
   height: 0,
   lossPct: 0,
+  packets: 0,
   availableOutKbps: 0,
   codec: '',
   audioKbps: 0,
+  limit: '',
 }
 
 type Any = Record<string, unknown>
@@ -92,10 +98,13 @@ export class StatsTracker {
     const packetsTotal = out ? num(v?.packetsSent) : num(v?.packetsReceived) + packetsLost
 
     let lossPct = 0
+    let packets = 0
     if (this.lastAt > 0) {
       const dLost = Math.max(0, packetsLost - this.lastPacketsLost)
       const dTotal = Math.max(0, packetsTotal - this.lastPacketsTotal)
-      if (dTotal > 0) lossPct = Math.min(100, (dLost / (dTotal + dLost)) * 100)
+      packets = dTotal
+      // Both totals count the lost packets already: the sent ones, or the received and the lost.
+      if (dTotal > 0) lossPct = Math.min(100, (dLost / dTotal) * 100)
     }
 
     this.lastAt = now
@@ -114,8 +123,10 @@ export class StatsTracker {
       width: num(v?.frameWidth),
       height: num(v?.frameHeight),
       lossPct: Math.round(lossPct * 10) / 10,
+      packets,
       availableOutKbps: Math.round(num(p?.availableOutgoingBitrate) / 1000),
       codec: str(codecEntry?.mimeType).split('/')[1] ?? '',
+      limit: out ? str(v?.qualityLimitationReason) : '',
     }
   }
 }

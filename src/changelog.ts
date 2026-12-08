@@ -17,6 +17,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-08-5',
+    title: 'Sharper screen shares',
+    items: [
+      'Shared screens stay sharp. A short blip on the network no longer drops the picture to a blur for the rest of the stream.',
+      'One viewer on slow wifi no longer makes the picture worse for everybody else.',
+      'More computers now use their graphics chip to send moving pictures, so the computer works less and the picture stays smooth.',
+      'When a stream is below full quality, a small note at the bottom right says why: a busy computer, a slow upload, or a slow connection, and what helps.',
+    ],
+  },
+  {
     id: '2026-12-08-4',
     title: 'Always the newest Nook',
     items: [

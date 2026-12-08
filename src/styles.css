@@ -2161,6 +2161,34 @@ details.adv[open] > summary {
   text-align: center;
 }
 
+/* Why the picture is below full quality: thin, bottom right, above the bar while the bar shows. */
+.surface-notice {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: min(360px, calc(100% - 16px));
+  padding: 2px 8px;
+  border-radius: var(--tag-radius);
+  background: var(--media-chip);
+  color: var(--on-media);
+  font-size: 11px;
+  line-height: 16px;
+  transition: bottom 0.15s ease;
+}
+
+.surface-notice svg {
+  flex: 0 0 auto;
+  color: var(--warning);
+}
+
+.surface:not(.hide-bar) .surface-notice {
+  bottom: 48px;
+}
+
 .sound-prompt {
   position: absolute;
   right: 8px;

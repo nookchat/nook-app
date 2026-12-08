@@ -48,6 +48,7 @@ export class VideoSurface {
   private hideTimer: number | null = null
   private resizeObserver: ResizeObserver | null = null
   private soundPrompt: HTMLButtonElement | null = null
+  private notice: HTMLDivElement | null = null
   private unmuting: Promise<boolean> | null = null
   private destroyed = false
 
@@ -174,6 +175,23 @@ export class VideoSurface {
       },
       { once: true },
     )
+  }
+
+  /** A thin note at the bottom right that says why the picture is below full quality. null takes it away. */
+  setNotice(notice: { text: string; tip: string } | null): void {
+    if (!notice) {
+      this.notice?.remove()
+      this.notice = null
+      return
+    }
+    if (!this.notice) {
+      this.notice = h('div', { class: 'surface-notice', role: 'status' })
+      this.root.append(this.notice)
+    }
+    if (this.notice.dataset.text === notice.text) return
+    this.notice.dataset.text = notice.text
+    this.notice.title = notice.tip
+    this.notice.replaceChildren(icon('signal', 12), h('span', { class: 'truncate', text: notice.text }))
   }
 
   requestFullscreen(): void {
