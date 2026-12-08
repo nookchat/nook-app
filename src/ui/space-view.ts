@@ -459,6 +459,13 @@ export class SpaceView {
   private searchResults!: HTMLDivElement
   private searchNames: HTMLDivElement | null = null
   private searchKind: SearchKind = 'all'
+  /** A press outside the search puts its results away. The words stay, for the next look. */
+  private readonly searchAway = (ev: PointerEvent): void => {
+    const at = ev.target as Node
+    if (this.searchWrap.contains(at) || this.searchNames?.contains(at)) return
+    this.searchResults.classList.add('hidden')
+    window.removeEventListener('pointerdown', this.searchAway, true)
+  }
   private pinsButton!: HTMLButtonElement
   private channelsButton!: HTMLButtonElement
   private peopleButton!: HTMLButtonElement
@@ -742,6 +749,7 @@ export class SpaceView {
     this.railBack?.(false)
     this.railBack = null
     document.removeEventListener('visibilitychange', this.onVisible)
+    window.removeEventListener('pointerdown', this.searchAway, true)
     window.removeEventListener(LOOKING_CHANGED, this.onVisible)
     window.removeEventListener(PLAYING_CHANGED, this.onPlaying)
     window.removeEventListener(LISTENING_CHANGED, this.onPlaying)
@@ -1595,6 +1603,8 @@ export class SpaceView {
     const asking = raw.length > 0 || this.searchKind !== 'all'
     const shown = asking || document.activeElement === this.searchInput
     this.searchResults.classList.toggle('hidden', !shown)
+    if (shown) window.addEventListener('pointerdown', this.searchAway, true)
+    else window.removeEventListener('pointerdown', this.searchAway, true)
     const chat = this.chat
     if (!shown || !chat) return
 
@@ -1685,6 +1695,7 @@ export class SpaceView {
     this.searchInput.value = ''
     this.searchKind = 'all'
     this.searchResults.classList.add('hidden')
+    window.removeEventListener('pointerdown', this.searchAway, true)
     clear(this.searchResults)
     this.closeSearchNames()
     this.searchWrap.classList.remove('open')
@@ -2322,7 +2333,6 @@ export class SpaceView {
         ]),
         offline,
         this.removed,
-        this.searchResults,
         this.streamBar,
         this.cameras,
         this.stage,
@@ -2655,7 +2665,7 @@ export class SpaceView {
       },
       [icon('search', 20)],
     )
-    return h('div', { class: 'search-wrap' }, [searchToggle, searchBox])
+    return h('div', { class: 'search-wrap' }, [searchToggle, searchBox, this.searchResults])
   }
 
   private togglePeople(): void {
