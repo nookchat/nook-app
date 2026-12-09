@@ -150,7 +150,7 @@ function freshWindow(title: string, tab: Tab, here: string | null = null): Windo
 
 async function showHome(dm: DirectRef | null = null, making = false): Promise<void> {
   clearLink()
-  const chrome = freshWindow('Nook: chat, voice and screen sharing', 'home')
+  const chrome = freshWindow('Nook: encrypted chat, voice and screen sharing', 'home')
   const home = new HomeView(chrome.body, chrome, {
     page: () => {
       // Add a space opens the new space steps once, not each time home draws its page again.

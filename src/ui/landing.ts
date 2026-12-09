@@ -81,15 +81,14 @@ function hero(start: HTMLButtonElement, signIn: HTMLButtonElement): HTMLElement 
     h('li', { class: 'lp-promise' }, [icon(glyph, 16), h('span', { text })])
   return h('section', { class: 'lp-hero' }, [
     h('div', { class: 'lp-hero-words' }, [
-      h('p', { class: 'lp-kicker' }, [h('span', { class: 'lp-kicker-dot' }), 'Chat, voice and screen share']),
-      h('h1', { class: 'lp-title', text: 'A cozy corner for your people to talk.' }),
+      h('h1', { class: 'lp-title', text: 'Group chat the server cannot read.' }),
       h('p', {
         class: 'lp-lead',
-        text: 'Spaces with text channels, voice, camera and screen share, for you and your friends. Your device locks every message before it leaves, so the server keeps only what it cannot read.',
+        text: 'Text channels, voice, camera and screen share for your group. Your device encrypts and signs every message and file before it leaves, so a server stores only data it cannot open or change.',
       }),
       h('div', { class: 'lp-actions' }, [start, signIn]),
       h('ul', { class: 'lp-promises' }, [
-        promise('lock', 'Encrypted on your device'),
+        promise('lock', 'End-to-end encrypted'),
         promise('user', 'No email or phone number'),
         promise('server', 'Run your own server'),
       ]),
@@ -221,7 +220,7 @@ function privacy(): HTMLElement {
   return section('lp-privacy', 'lp-privacy', [
     h('div', { class: 'lp-privacy-grid' }, [
       h('div', {}, [
-        heading('Private by design', 'The server keeps what it cannot read.', 'Each device signs and encrypts what it writes before it sends it. The servers store and pass on data they cannot open, and they cannot write a message in your name.'),
+        heading('End-to-end encrypted', 'The server keeps what it cannot read.', 'Each device signs and encrypts what it writes before it sends it. The servers store and pass on data they cannot open, and they cannot write a message in your name.'),
         h('div', { class: 'lp-key' }, [
           link,
           h('p', { class: 'lp-key-text', text: 'A space’s invite holds its key after the #. A browser never sends that part to a server.' }),
@@ -229,14 +228,14 @@ function privacy(): HTMLElement {
       ]),
       h('ol', { class: 'lp-steps' }, [
         step(1, 'You write', 'A message, a file, a reaction or a name.'),
-        step(2, 'Your device signs it', 'With a key that lives only on your devices. It is you.'),
-        step(3, 'Your device locks it', 'With the space’s key, by AES-GCM. A file gets a key of its own.'),
+        step(2, 'Your device signs it', 'With a key that never leaves your devices, so nobody else can write as you.'),
+        step(3, 'Your device locks it', 'With the space’s key, using AES-256-GCM. Each file gets a key of its own.'),
         step(4, 'A server passes it on', 'It keeps the locked copy, and sends it to the others.'),
         step(5, 'Your friends open it', 'Each device unlocks it and checks who wrote it.'),
       ]),
     ]),
     h('p', { class: 'lp-privacy-foot' }, [
-      'Voice, camera and screen share go between browsers, encrypted, and Nook keeps no recording of a call. ',
+      'Remove somebody, and the space changes to a new key that they get no copy of. Voice, camera and screen share are encrypted from browser to browser, and no server keeps a recording. ',
       outLink('How Nook works', HOW_IT_WORKS),
     ]),
   ])
@@ -255,7 +254,7 @@ function servers(): HTMLElement {
         h('ul', { class: 'lp-points' }, [
           point('server', 'One command', 'It makes the secrets, gets a certificate, and starts the server and a relay for calls.'),
           point('people', 'A cluster with friends', 'Several servers keep a copy of each space. When one stops, the app moves to the next.'),
-          point('shield', 'Still locked', 'Your own server cannot read your spaces either.'),
+          point('shield', 'Still encrypted', 'Your own server cannot read your spaces either.'),
         ]),
         outLink('Read the self-hosting guide', SELF_HOSTING, 'lp-more'),
       ]),
@@ -302,7 +301,7 @@ function download(here: HTMLButtonElement): HTMLElement {
 function closing(start: HTMLButtonElement, signIn: HTMLButtonElement): HTMLElement {
   return section('lp-start', 'lp-closing', [
     h('div', { class: 'lp-closing-ghost' }, [ghost({ mood: 'idle', size: 72, label: 'The Nook ghost' })]),
-    h('h2', { class: 'lp-closing-title', text: 'Make a space for your people.' }),
+    h('h2', { class: 'lp-closing-title', text: 'Make a private space for your group.' }),
     h('p', { class: 'lp-closing-text', text: 'Pick a name, make a space, and send the invite. It takes a minute.' }),
     h('div', { class: 'lp-actions center' }, [start, signIn]),
   ])

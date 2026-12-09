@@ -3,7 +3,7 @@
   "productName": "Nook",
   "private": true,
   "version": "0.3.24",
-  "description": "Nook for the desktop: chat, voice and screen sharing.",
+  "description": "Nook for the desktop: encrypted chat, voice and screen sharing.",
   "main": "main.cjs",
   "author": "Nook",
   "scripts": {

@@ -124,15 +124,15 @@ function startScene(invited: boolean): HTMLElement {
     invited
       ? step(1, 'enter', 'Join their space', 'Your invite takes you straight in.')
       : step(1, 'enter', 'Join or make a space', 'Open a friend’s invite, or add a server.'),
-    step(2, 'user-plus', 'Bring your people', 'Send an invite link or its QR code.'),
+    step(2, 'user-plus', 'Invite your group', 'Send an invite link or its QR code.'),
   ])
 }
 
 export function tour(invited: boolean, actions: { done(): void; back(): void }): Tour {
   const slides: Slide[] = [
     {
-      title: 'A cozy corner for your friends',
-      text: 'Nook is where you and your people hang out: chat in channels, talk in voice, and share your screen, in a space of your own.',
+      title: 'Private spaces for your group',
+      text: 'Chat in channels, talk in voice, and share your screen, in a space that only its members can read.',
       scene: spaceScene(),
     },
     {
