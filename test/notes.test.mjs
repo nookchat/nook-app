@@ -62,6 +62,29 @@ try {
   await alice.keyboard.type('!')
   check("Alice's cursor stayed in her own words", await poll(async () => (await textOf(bob)).startsWith('one alpha!\n'), 10_000), await textOf(bob))
 
+  // Each sees the other in the note: a face in the bar, and a cursor with a name in the text.
+  check('Bob sees Alice in the bar', await poll(async () => (await bob.locator('.note-people .avatar').count()) === 1, 10_000))
+  check('Alice sees Bob in the bar', await poll(async () => (await alice.locator('.note-people .avatar').count()) === 1, 10_000))
+  const caretLine = (page) =>
+    page.evaluate(() => {
+      const caret = document.querySelector('.note-caret')
+      const box = document.querySelector('.note-source')
+      if (!caret || !box) return -1
+      const style = getComputedStyle(box)
+      const top = new DOMMatrix(getComputedStyle(caret).transform).m42 - parseFloat(style.paddingTop)
+      return Math.round(top / parseFloat(style.lineHeight))
+    })
+  check("Bob sees Alice's cursor on her line, the first", await poll(async () => (await caretLine(bob)) === 0, 10_000), String(await caretLine(bob)))
+  check("Alice sees Bob's cursor on his line, the third", await poll(async () => (await caretLine(alice)) === 2, 10_000), String(await caretLine(alice)))
+  check("the cursor has the writer's name", await poll(async () => (await bob.locator('.note-caret .note-flag').textContent().catch(() => '')) === 'Alice', 5000))
+  await alice.locator(source).evaluate((el) => el.setSelectionRange(4, 9))
+  await alice.locator(source).dispatchEvent('select')
+  check("Bob sees what Alice selected", await poll(async () => (await bob.locator('.note-pick').count()) >= 1, 10_000))
+  await alice.click('.rail-item:has-text("general")')
+  check('Alice leaves the note, and Bob no longer sees her in it', await poll(async () => (await bob.locator('.note-people .avatar').count()) === 0 && (await bob.locator('.note-caret').count()) === 0, 10_000))
+  await alice.click('.rail-item:has-text("Plans")')
+  await alice.waitForSelector('.note-view:not(.hidden)')
+
   const tools = await alice.locator('.note-tools button').evaluateAll((b) => b.map((x) => x.getAttribute('aria-label')))
   check('the note bar has rename, who can see it, and delete', tools.length === 3 && tools[0] === 'Rename' && tools.at(-1) === 'Delete the note', tools.join(' | '))
   check('the name is shown once, at the top', (await alice.locator('.note-bar input').count()) === 0 && (await alice.locator('.channel-name').textContent()).includes('Plans'))

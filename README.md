@@ -190,6 +190,14 @@ with voice does it.
   others write around what you are writing, and the cursor stays put. A
   whole text with no version, as older apps send, still takes the place
   of what was there.
+  The faces of the others in a note are in its bar, and each one's cursor
+  and selection are drawn in the text in their colour, with their name for
+  a moment after it moves (`src/ui/note-cursors.ts`). A textarea draws only
+  its own cursor, so an unseen copy of its text, laid out the same way,
+  says where each place is. Where the cursor is goes as a mesh line, as
+  typing does, at most every 60 ms while it moves and every 5 s while it
+  does not, so it is never in the log. Somebody not heard from for 15 s
+  has left the note.
 - **Whiteboards**, under the notes, open [tldraw](https://tldraw.dev) in
   place of the chat, and everybody in the space can draw on one at once.
   Each change to a shape is a line in the log, sealed like a note, and the
@@ -475,6 +483,15 @@ bars drawn again, and a scroll up the history. It counts the JS heap, the
 elements on the page and the size of the build too. Each number is the median of
 five rounds, held up against `test/perf-baseline.json`, and the run ends with 1
 when one is slower by more than 10%.
+
+`npm run contrast`, with the stack running, opens the app as two people and
+goes through Home, a direct message, a channel with news, a note, a voice
+channel with a shared screen, menus, the invite window and both kinds of
+settings, on a computer and on a phone. In light and in dark, and again with
+the pointer on each picked row, it measures every piece of text and every icon
+against what is behind it, and lists what is under 4.5:1 for text (3:1 when
+large) or 3:1 for an icon, worst first. Text over a picture, a video or a
+gradient is left out.
 
 Before a change that could make the page slower, compare it with the last
 commit. The two builds run turn about in the same run, so a busy machine slows

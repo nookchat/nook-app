@@ -2,12 +2,17 @@ import type { NoteInfo } from '../store/log'
 import { diffText, mergeText } from '../store/text-merge'
 import { clear, h } from './dom'
 import { renderMarkdown } from './markdown'
+import { NoteCursors, type NoteCursor } from './note-cursors'
 
 /** A pause this long in the typing sends what was written. */
 const SAVE_AFTER_MS = 400
 /** And typing that does not pause is sent this often, so others see it as it comes. */
 const SAVE_WITHIN_MS = 1500
 const PREVIEW_AFTER_MS = 120
+/** The cursor goes out at most this often while it moves. */
+const CURSOR_EVERY_MS = 60
+/** The most faces of others in the note shown in its bar. */
+const MOST_FACES = 5
 
 export interface NoteHooks {
   /**
@@ -18,6 +23,13 @@ export interface NoteHooks {
   nameOf(key: string): string
   /** The buttons in the note's bar, for what may be done to it. */
   tools(note: NoteInfo): HTMLElement[]
+  /**
+   * Tells the others which note is open here, and where the cursor is: start below 0 for none
+   * yet. A null note: none is open.
+   */
+  cursor(note: string | null, start: number, end: number): void
+  /** A person's small round picture. */
+  face(key: string, name: string): HTMLElement
 }
 
 /** One shared note: the markdown on the left, how it reads on the right. */
@@ -40,6 +52,16 @@ export class NoteEditor {
   private saving = false
   /** More was written while a save was on its way. */
   private again = false
+  private readonly cursors: NoteCursors
+  /** The others in this note, in its bar. */
+  private readonly people = h('div', { class: 'note-people row' })
+  private peopleSig = ''
+  /** The text as the last input left it, to tell what that input changed. */
+  private lastValue = ''
+  /** Whether the box has had the focus since the note opened: before that, there is no cursor. */
+  private touched = false
+  private cursorTimer: number | null = null
+  private sentCursor = ''
 
   constructor(hooks: NoteHooks) {
     this.hooks = hooks
@@ -49,20 +71,68 @@ export class NoteEditor {
       ariaLabel: 'Note in markdown',
       on: {
         input: () => {
+          this.cursors.shift(this.lastValue, this.source.value)
+          this.lastValue = this.source.value
           this.later()
           this.previewSoon()
+          this.cursorSoon()
         },
         blur: () => this.saveNow(),
         keydown: (ev) => this.onKey(ev as KeyboardEvent),
+        focus: () => {
+          this.touched = true
+          this.cursorSoon()
+        },
+        keyup: () => this.cursorSoon(),
+        mouseup: () => this.cursorSoon(),
+        select: () => this.cursorSoon(),
+        selectionchange: () => this.cursorSoon(),
       },
     })
     this.source.spellcheck = true
+    this.cursors = new NoteCursors(this.source)
     this.reader = h('div', { class: 'note-reader md' })
     this.status = h('span', { class: 'tiny faint note-status' })
 
     this.root = h('div', { class: 'note-view hidden' }, [
-      h('div', { class: 'note-panes' }, [this.source, this.reader]),
+      h('div', { class: 'note-panes' }, [h('div', { class: 'note-source-box' }, [this.source, this.cursors.layer]), this.reader]),
     ])
+  }
+
+  /** The others in the open note, and their cursors. */
+  setOthers(others: NoteCursor[]): void {
+    this.cursors.set(others)
+    const sig = others.map((o) => `${o.key}:${o.name}`).join('|')
+    if (sig === this.peopleSig) return
+    this.peopleSig = sig
+    const faces = others.slice(0, MOST_FACES).map((o) => this.hooks.face(o.key, o.name))
+    if (others.length > MOST_FACES) faces.push(h('span', { class: 'tiny faint note-more', text: `+${others.length - MOST_FACES}` }))
+    this.people.replaceChildren(...faces)
+    this.people.title = others.length ? `Here: ${others.map((o) => o.name).join(', ')}` : ''
+  }
+
+  /** Sends where the cursor is, now and then while it moves. `force` sends it even if unmoved. */
+  cursorSoon(force = false): void {
+    if (force) this.sentCursor = ''
+    if (this.cursorTimer !== null) return
+    this.cursorTimer = window.setTimeout(() => {
+      this.cursorTimer = null
+      this.sendCursor()
+    }, CURSOR_EVERY_MS)
+  }
+
+  private sendCursor(): void {
+    const note = this.note
+    if (!note) return
+    const start = this.touched ? this.source.selectionStart : -1
+    const end = this.touched ? this.source.selectionEnd : -1
+    // Where the selection was made from: the cursor is at that end.
+    const backward = this.source.selectionDirection === 'backward'
+    const [s, e] = backward ? [end, start] : [start, end]
+    const sig = `${note.id}:${s}:${e}`
+    if (sig === this.sentCursor) return
+    this.sentCursor = sig
+    this.hooks.cursor(note.id, s, e)
   }
 
   get openId(): string | null {
@@ -81,7 +151,11 @@ export class NoteEditor {
       this.version = note.version
       this.shownText = note.text
       this.source.value = note.text
+      this.lastValue = note.text
       this.dirtySince = null
+      this.touched = document.activeElement === this.source
+      this.setOthers([])
+      this.cursorSoon(true)
       this.drawReader()
       this.root.classList.remove('hidden')
       this.paintStatus()
@@ -108,7 +182,11 @@ export class NoteEditor {
       // From the end, so each hunk's place is still right. The selection moves with the text.
       for (const [from, to, text] of diffText(value, merged).reverse()) this.source.setRangeText(text, from, to, 'preserve')
       this.source.scrollTop = top
+      this.lastValue = this.source.value
       this.drawReader()
+      this.cursors.drawSoon()
+      // Our cursor moved in the text with what came in: the others see it where it is now.
+      this.cursorSoon(true)
     }
     if (this.source.value !== this.shownText && this.saveTimer === null) this.later()
   }
@@ -116,11 +194,14 @@ export class NoteEditor {
   private paintTools(): void {
     if (!this.note) return
     // The save status sits in the head with the buttons, not in a strip of its own.
-    this.tools.replaceChildren(this.status, ...this.hooks.tools(this.note))
+    this.tools.replaceChildren(this.people, this.status, ...this.hooks.tools(this.note))
   }
 
   hide(): void {
     this.saveNow()
+    if (this.note) this.hooks.cursor(null, -1, -1)
+    this.sentCursor = ''
+    this.setOthers([])
     this.note = null
     this.root.classList.add('hidden')
   }

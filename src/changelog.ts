@@ -17,6 +17,21 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-09-4',
+    title: 'Easier to read',
+    items: [
+      'Words on highlighted rows and on Live badges are now easy to read, in light and dark mode.',
+    ],
+  },
+  {
+    id: '2026-12-09-3',
+    title: 'See who is in a note',
+    items: [
+      'See everybody who has a note open, right in its top bar.',
+      'Watch where others are typing: each person has a coloured cursor with their name, and you can see what they select.',
+    ],
+  },
+  {
     id: '2026-12-09-2',
     title: 'Write notes together',
     items: [

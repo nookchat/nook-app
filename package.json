@@ -15,6 +15,7 @@
     "speed": "node test/speed.mjs",
     "bench": "node test/server-bench.mjs",
     "perf": "node test/perf.mjs",
+    "contrast": "node test/contrast.mjs",
     "file-speed": "node test/file-speed.mjs",
     "tour": "node test/tour.mjs",
     "desktop": "npm --prefix desktop run dev",

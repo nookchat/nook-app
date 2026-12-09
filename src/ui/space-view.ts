@@ -47,9 +47,11 @@ import {
   DEFAULT_CHANNEL,
   DEFAULT_VOICE,
   MAX_SPACE_PICTURE,
+  MAX_TEXT,
   MEMBER,
   OWNER,
   cleanChannel,
+  cleanNoteId,
   type ChannelInfo,
   type HookInfo,
   type LogEvent,
@@ -100,6 +102,7 @@ import { viewArea } from './place'
 import type { HookActions, MemberRow, SoundboardActions } from './space-settings'
 import { hookUrl } from '../space/webhook'
 import { actionFor, type Action } from './shortcuts'
+import type { NoteCursor } from './note-cursors'
 import { NoteEditor } from './notes-view'
 import { WHITEBOARDS, WhiteboardView } from './whiteboard-view'
 import { LOOKING_CHANGED, nookInView } from './looking'
@@ -141,6 +144,10 @@ const MOVE_FRESH_MS = 10 * 60 * 1000
 const TTS_MAX_CHARS = 280
 const TYPING_EVERY_MS = 2000
 const TYPING_FOR_MS = 5000
+/** Who is in a note says so again this often, so somebody who opens it later sees them. */
+const NOTE_CURSOR_EVERY_MS = 5000
+/** Somebody not heard from in a note for this long has left it. */
+const NOTE_CURSOR_FOR_MS = 15_000
 const SEARCH_LIMIT = 40
 const WATCHING_MAX = 12
 const SERVER_SILENCE_MS = 10_000
@@ -608,6 +615,11 @@ export class SpaceView {
   )
   private readonly typing = new Map<string, { channel: string; at: number }>()
   private lastTypingSent = 0
+  /** Who has which note open, by session, and where their cursor is in it. */
+  private readonly noteCursors = new Map<string, { note: string; heard: number; cursor: NoteCursor }>()
+  /** The line that says which note is open here, sent again now and then. */
+  private myNoteCursor: string | null = null
+  private noteCursorsSig = ''
   private mentions = 0
 
   constructor(
@@ -693,6 +705,8 @@ export class SpaceView {
       space.on('data', (from, raw) => this.onMeshData(from, raw)),
       space.on('peers', () => {
         this.prunePeers()
+        // Somebody new: they learn at once who is in the note.
+        if (this.myNoteCursor) this.mesh?.broadcast(this.myNoteCursor)
         this.draw()
       }),
       space.on('status', () => {
@@ -712,6 +726,12 @@ export class SpaceView {
     this.timers.push(window.setInterval(() => void this.tick(), STATS_MS))
     this.timers.push(window.setInterval(() => this.tickTimers(), 1000))
     this.timers.push(window.setInterval(() => void this.sampleLink(), LINK_EVERY_MS))
+    this.timers.push(
+      window.setInterval(() => {
+        if (this.myNoteCursor) this.mesh?.broadcast(this.myNoteCursor)
+        this.showNoteCursors()
+      }, NOTE_CURSOR_EVERY_MS),
+    )
     this.boardButton.addEventListener('click', () => this.openBoard(this.boardButton))
     document.addEventListener('visibilitychange', this.onVisible)
     window.addEventListener(LOOKING_CHANGED, this.onVisible)
@@ -830,6 +850,7 @@ export class SpaceView {
   destroy(): void {
     if (this.stopped) return
     this.stopped = true
+    if (this.myNoteCursor) this.mesh?.broadcast(JSON.stringify({ t: 'ncur', n: null }))
     this.railBack?.(false)
     this.railBack = null
     document.removeEventListener('visibilitychange', this.onVisible)
@@ -868,6 +889,7 @@ export class SpaceView {
       ...this.quiet.keys(),
       ...this.filming,
       ...this.typing.keys(),
+      ...this.noteCursors.keys(),
       ...this.watchingBy.keys(),
       ...this.playingBy.keys(),
       ...this.listeningBy.keys(),
@@ -884,6 +906,7 @@ export class SpaceView {
     this.filming.delete(id)
     this.voiceSince.delete(id)
     this.typing.delete(id)
+    if (this.noteCursors.delete(id)) this.showNoteCursors()
     this.watchingBy.delete(id)
     this.playingBy.delete(id)
     this.listeningBy.delete(id)
@@ -1048,7 +1071,7 @@ export class SpaceView {
   }
 
   private onMeshData(from: string, raw: string): void {
-    if (this.takeTyping(from, raw) || this.takeSound(from, raw) || this.takeRemoteSound(from, raw)) return
+    if (this.takeTyping(from, raw) || this.takeNoteCursor(from, raw) || this.takeSound(from, raw) || this.takeRemoteSound(from, raw)) return
     this.takeSpoken(from, raw)
   }
 
@@ -1071,6 +1094,62 @@ export class SpaceView {
       if (!this.stopped) this.showTyping()
     }, TYPING_FOR_MS + 100)
     return true
+  }
+
+  private sayNoteCursor(note: string | null, start: number, end: number): void {
+    const raw = JSON.stringify(note ? { t: 'ncur', n: note, s: start, e: end } : { t: 'ncur', n: null })
+    this.myNoteCursor = note ? raw : null
+    this.mesh?.broadcast(raw)
+  }
+
+  private takeNoteCursor(from: string, raw: string): boolean {
+    const line = parseNote<{ n?: unknown; s?: unknown; e?: unknown }>(raw, 'ncur')
+    if (!line) return false
+    const note = typeof line.n === 'string' ? cleanNoteId(line.n) : ''
+    const place = (v: unknown): number => (Number.isInteger(v) && (v as number) >= -1 && (v as number) <= MAX_TEXT ? (v as number) : -1)
+    if (!note) {
+      this.noteCursors.delete(from)
+    } else {
+      const start = place(line.s)
+      const end = start < 0 ? -1 : place(line.e) < 0 ? start : place(line.e)
+      const had = this.noteCursors.get(from)
+      const key = this.peersById().get(from)?.key ?? ''
+      const now = Date.now()
+      const moved = !had || had.note !== note || had.cursor.start !== start || had.cursor.end !== end
+      // The same object each time: the editor moves it along with what is written here.
+      const cursor = had?.cursor ?? { key, name: '', start, end, movedAt: now }
+      cursor.key = key || cursor.key
+      cursor.start = start
+      cursor.end = end
+      if (moved && start >= 0) cursor.movedAt = now
+      this.noteCursors.set(from, { note, heard: now, cursor })
+    }
+    this.showNoteCursors()
+    return true
+  }
+
+  /** Gives the open note the others in it, once each, the one who moved last for a person on two devices. */
+  private showNoteCursors(): void {
+    const open = this.noteEditor?.openId
+    const me = this.chat?.me ?? ''
+    const cutoff = Date.now() - NOTE_CURSOR_FOR_MS
+    const byKey = new Map<string, NoteCursor>()
+    for (const [session, seen] of this.noteCursors) {
+      if (seen.heard < cutoff) {
+        this.noteCursors.delete(session)
+        continue
+      }
+      const c = seen.cursor
+      if (seen.note !== open || !c.key || c.key === me) continue
+      c.name = this.chat?.nameOf(c.key) || shortKey(c.key)
+      const other = byKey.get(c.key)
+      if (!other || c.movedAt > other.movedAt) byKey.set(c.key, c)
+    }
+    const others = [...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : 1))
+    const sig = `${open}|${others.map((c) => `${c.key}:${c.name}:${c.start}:${c.end}:${c.movedAt}`).join('|')}`
+    if (sig === this.noteCursorsSig) return
+    this.noteCursorsSig = sig
+    this.noteEditor?.setOthers(others)
   }
 
   /** What somebody was typing has come: they are not typing now, whatever their last note said. */
@@ -1948,6 +2027,7 @@ export class SpaceView {
     this.shell.classList.toggle('whiteboard-open', !!board)
     if (note) {
       this.noteEditor.show(note)
+      this.showNoteCursors()
       this.renderNoteHead(note.title, 'file')
     } else if (board) {
       this.boardView.show(board)
@@ -2336,7 +2416,10 @@ export class SpaceView {
       },
       nameOf: (key) => this.chat?.nameOf(key) || shortKey(key),
       tools: (note) => this.pageTools('note', note),
+      cursor: (note, start, end) => this.sayNoteCursor(note, start, end),
+      face: (key, name) => avatarOf(key, name, this.chat?.avatarOf(key) ?? '', 22),
     })
+    this.noteCursorsSig = ''
     this.boardList = h('div', { class: 'rail-list' })
     this.boardListSig = null
     this.boardView = new WhiteboardView({

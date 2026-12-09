@@ -28,7 +28,7 @@
   --code-kw: #FF9E78;
   --code-str: #8FD19A;
   --code-num: #F2C14E;
-  --code-com: #938A87;
+  --code-com: #9A918E;
   --code-fn: #82B8F2;
   --code-type: #D4A8F2;
   --code-lit: #FF8FA3;
@@ -40,7 +40,7 @@
     --code-kw: #FF9E78;
     --code-str: #8FD19A;
     --code-num: #F2C14E;
-    --code-com: #938A87;
+    --code-com: #9A918E;
     --code-fn: #82B8F2;
     --code-type: #D4A8F2;
     --code-lit: #FF8FA3;
@@ -77,6 +77,8 @@
   --select: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --select-strong: color-mix(in srgb, var(--text-primary) 14%, transparent);
   --select-fg: var(--text-primary);
+  /* A second line on the accent fill of a picked row: grey is too faint on orange, in both themes. */
+  --on-accent-soft: color-mix(in srgb, var(--on-accent) 78%, var(--accent));
 
   --good: color-mix(in srgb, var(--online) 88%, var(--text-primary));
   --warn: color-mix(in srgb, var(--warning) 94%, var(--text-primary));
@@ -2471,6 +2473,11 @@ button.rail-add {
   color: var(--fg-faint);
 }
 
+/* On the accent wash of the channel you are in, grey is too faint. */
+.voice-head.on .voice-timer {
+  color: var(--fg-dim);
+}
+
 /* With a mouse, the time shows on hover, so the row is only the name and the count. A touch screen keeps it. */
 @media (hover: hover) {
   .voice-head .voice-timer {
@@ -2913,6 +2920,9 @@ button.voice-bar-state:hover:not(:disabled) {
 }
 
 .live-badge.on {
+  /* Not the grey of button.on: on red, only the page colour reads. */
+  background: var(--live);
+  color: var(--on-live);
   box-shadow: 0 0 0 2px var(--pane), 0 0 0 3px var(--live);
 }
 
@@ -8552,6 +8562,7 @@ input[type="text"].gif-search {
 .note-source {
   min-height: 0;
   height: 100%;
+  width: 100%;
   resize: none;
   border: 0;
   border-radius: 0;
@@ -8569,8 +8580,96 @@ input[type="text"].gif-search {
   outline: none;
 }
 
-.note-panes > .note-source {
+.note-panes > .note-source-box {
   border-right: 1px solid var(--line-soft);
+}
+
+/* The markdown, with the others' cursors drawn over it. */
+.note-source-box {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+
+.note-cursors {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* An unseen copy of the text, laid out as the textarea lays it out, to find each place in it. */
+.note-copy {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.note-marks {
+  position: absolute;
+  inset: 0;
+}
+
+.note-pick,
+.note-caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.note-pick {
+  border-radius: 2px;
+  background: oklch(0.7 0.14 var(--hue, 40) / 0.28);
+}
+
+/* Dark enough, at every hue, for white words on it. */
+.note-caret {
+  border-radius: 1px;
+  background: oklch(0.5 0.16 var(--hue, 40));
+}
+
+.note-flag {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  padding: 1px 6px;
+  border-radius: 5px 5px 5px 0;
+  background: oklch(0.5 0.16 var(--hue, 40));
+  color: #fff;
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.note-flag.below {
+  top: 100%;
+  bottom: auto;
+  border-radius: 0 5px 5px 5px;
+}
+
+/* Who else is in the note, beside its save status. */
+.note-people {
+  flex: 0 0 auto;
+  align-items: center;
+  margin-right: 8px;
+}
+
+.note-people:empty {
+  display: none;
+}
+
+.note-people > .avatar + .avatar {
+  margin-left: -5px;
+  box-shadow: 0 0 0 2px var(--surface-1);
+}
+
+.note-more {
+  margin-left: 4px;
 }
 
 .note-reader {
@@ -8589,7 +8688,7 @@ input[type="text"].gif-search {
     display: none;
   }
 
-  .note-panes > .note-source {
+  .note-panes > .note-source-box {
     border-right: 0;
   }
 
@@ -8833,7 +8932,12 @@ input[type="text"].gif-search {
 }
 
 .share-item.on .share-words > .truncate:first-child {
-  color: var(--fg);
+  color: inherit;
+}
+
+.rail-item.on .dm-space,
+.rail-item.on .share-words > :not(:first-child) {
+  color: var(--on-accent-soft);
 }
 
 .share-live {

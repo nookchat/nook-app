@@ -103,4 +103,4 @@ The ghost is Nook's only character and carries almost all of the app's personali
 
 ## Accessibility
 
-Hit areas are 44px minimum. Every icon-only button has an `aria-label`. Colour is never the only signal (presence has a ring, read state has double ticks, errors have text). Text meets 4.5:1 in both themes; don't put `text-muted` on `accent-soft`.
+Hit areas are 44px minimum. Every icon-only button has an `aria-label`. Colour is never the only signal (presence has a ring, read state has double ticks, errors have text). Text meets 4.5:1 in both themes; don't put `text-muted` on `accent-soft`. On the `accent` fill of a picked row, every line is `on-accent`, and a second line is `--on-accent-soft`, never a grey. A filled red (`live`, `danger`) takes `on-live`. `npm run contrast` lists what falls short, in both themes.
