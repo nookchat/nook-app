@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-09',
+    title: 'Quicker updates',
+    items: [
+      'A new version downloads while you use Nook. Update now opens it straight away, with no wait for a download.',
+      'Close Nook or put it away, and it opens on the new version next time.',
+    ],
+  },
+  {
     id: '2026-12-08-7',
     title: 'Open space links in the app',
     items: [

@@ -5,6 +5,10 @@ import { ghost } from '../ui/ghost'
 /** How often an open tab asks whether there is a new version. */
 const CHECK_MS = 10 * 60 * 1000
 
+/** How long Update now asks the server whether there is something newer still. */
+const ASK_NEWER_MS = 1500
+/** How long Update now waits for that newer one to download, before it takes the one that is in. */
+const NEWER_FETCH_MS = 4000
 /** How long a swap may take before the page reloads by itself. */
 const SWAP_WAIT_MS = 8000
 /** How long the desktop app may take to restart into its update before the page gives up on it. */
@@ -13,11 +17,13 @@ const RESTART_WAIT_MS = 20_000
 export interface UpdateHooks {
   /** Nothing a reload would lose: no call, no share, nothing half written. */
   idle: () => boolean
+  /** Nobody signed in here yet: an update goes in with no offer, as the page is newest by itself. */
+  signedOut: () => boolean
   /** Just before the reload: leaves every call, since a reload is a leave. */
   beforeReload: () => Promise<void>
 }
 
-let hooks: UpdateHooks = { idle: () => false, beforeReload: async () => undefined }
+let hooks: UpdateHooks = { idle: () => false, signedOut: () => false, beforeReload: async () => undefined }
 /** Offers a worker that has its files. Set once the service worker is ready. `asked` is a check from About. */
 let offerWorker: ((worker: ServiceWorker, asked?: boolean) => void) | null = null
 /**
@@ -90,6 +96,11 @@ export function watchForUpdates(given: UpdateHooks): void {
       // Found as Nook opened, and nothing would be lost: the new version loads now, with no question.
       if ((starting() || worker === foundAtStart) && hooks.idle()) {
         void update()
+        return
+      }
+      // Somebody not signed in is never asked: the page out of sight, or the next start, takes it in.
+      if (hooks.signedOut()) {
+        if (document.hidden && hooks.idle()) void update()
         return
       }
       // In the desktop app, a desktop update on its way goes first, and takes this one with it.
@@ -168,13 +179,13 @@ export async function checkForUpdate(): Promise<WebCheck> {
 }
 
 /**
- * Update goes to the newest version there is, not the one that was ready when the offer came up:
- * it asks the server again, waits for anything newer to download, and swaps to that.
+ * Update goes in at once: the new version downloaded in the background before it was offered.
+ * It asks the server a moment for anything newer still, and takes that if it comes in quickly.
  */
 async function swapToNewest(reg: ServiceWorkerRegistration): Promise<void> {
-  await reg.update().catch(() => undefined)
+  await Promise.race([reg.update().catch(() => undefined), wait(ASK_NEWER_MS)])
   const coming = reg.installing
-  if (coming) await settled(coming)
+  if (coming) await Promise.race([settled(coming), wait(NEWER_FETCH_MS)])
   const newest = reg.waiting
   await hooks.beforeReload()
   // If nothing waits, another tab swapped already, and a reload picks the new version up.
@@ -264,7 +275,7 @@ export function watchForDesktopUpdates(): void {
   const shell = (window as Window & { nookDesktop?: DesktopShell }).nookDesktop
   if (!shell) return
   if (!shell.onUpdate || !shell.installUpdate) {
-    if (offeredLately()) return
+    if (hooks.signedOut() || offeredLately()) return
     showOffer(
       // This one cannot update itself. The new one can, so this is the last download by hand.
       { title: 'A new Nook desktop app is out', button: 'Download', busy: 'Opening…' },
@@ -303,8 +314,8 @@ export function watchForDesktopUpdates(): void {
         },
       )
     }
-    // I’ll do it later means this start: it goes in on quit anyway.
-    if (!snoozed) desktopFirst()
+    // I’ll do it later means this start: it goes in on quit anyway. Nobody signed in is not asked either.
+    if (!snoozed && !hooks.signedOut()) desktopFirst()
   })
 }
 

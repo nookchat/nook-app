@@ -73,12 +73,15 @@ watchUnread()
 warmSounds()
 startStreaming()
 watchForUpdates({
-  // Nothing a reload would lose: no call, no share, no half-written message or unsaved note.
+  // Nothing a reload would lose: no call, no share, no half-written message or unsaved note,
+  // and nobody halfway through signing up or linking a device.
   idle: () =>
+    (nameChosen() || atTheDoor()) &&
     !spaces.all().some((space) => !!space.voice?.state.channel) &&
     !active?.sharingIn &&
     ![...document.querySelectorAll<HTMLTextAreaElement>('.chat-compose textarea')].some((box) => box.value.trim()) &&
     !document.querySelector('.note-status')?.textContent?.includes('Not saved'),
+  signedOut: () => !nameChosen(),
   // A reload is a leave: out of every call first, so the others see it at once.
   beforeReload: async () => {
     for (const space of spaces.all()) space.leaveVoice()
@@ -117,6 +120,15 @@ function tabSpace(): SpaceRuntime | null {
   if (lastSpace && spaces.all().includes(lastSpace)) return lastSpace
   const last = lastScreen()
   return (last?.kind === 'space' ? spaces.get(last.room) : undefined) ?? spaces.all()[0] ?? null
+}
+
+/** Somebody not signed in is on the first page, or on none yet: a reload loses nothing they did. */
+function atTheDoor(): boolean {
+  const page = document.querySelector('.welcome')
+  if (!page) return true
+  // Linking a device shows a card with no steps: a reload there would lose the link.
+  const first = page.querySelector('.welcome-card > .welcome-step')
+  return !!first && !first.classList.contains('hidden')
 }
 
 /** `here` is the secret of the space on screen, for the space bar to mark. */

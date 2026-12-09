@@ -100,6 +100,16 @@ try {
   await old.waitForTimeout(1500)
   check('but only once a day', (await old.$('.update-pop')) === null)
 
+  // Nobody signed in yet: the page never offers an update. It goes in at the next start, or on quit.
+  const out = await (await browser.newContext()).newPage()
+  await out.addInitScript(() => localStorage.removeItem('nook.name.v1'))
+  await out.addInitScript(SHELL)
+  await out.goto(APP_URL)
+  await out.waitForSelector('.welcome')
+  await out.evaluate(() => window.__offer({ version: '9.9.9', ready: true }))
+  await out.waitForTimeout(1000)
+  check('somebody not signed in is not offered an update', (await out.$('.update-pop')) === null)
+
   await host.evaluate(async () => (await import('/src/net/playing.ts')).setShowsPlaying(false))
   check('turned off, the shell stops looking', (await host.evaluate(() => window.__watching)) === false)
   check('turned off, the others see no game', await seen(guest, ''))
