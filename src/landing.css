@@ -517,15 +517,8 @@
   max-width: 40em;
 }
 
-.lp-section-kicker {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--accent-text);
-}
-
 .lp-section-title {
-  margin: 10px 0 0;
+  margin: 0;
   font-family: var(--font-display);
   font-size: clamp(32px, 3.6vw, 46px);
   line-height: 1.08;
@@ -595,7 +588,6 @@
   color: var(--on-brand);
 }
 
-.lp-privacy .lp-section-kicker,
 .lp-privacy .lp-section-text {
   color: var(--lp-dim);
 }

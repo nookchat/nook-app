@@ -70,7 +70,7 @@ export function welcome(mount: HTMLElement, invited: boolean): Promise<void> {
     h('h1', { class: 'welcome-title', text: invited ? 'You have been invited' : 'Welcome to Nook' }),
     h('p', {
       class: 'welcome-text',
-      text: invited ? 'Somebody sent you an invite to a space.' : 'Chat, voice and screen sharing with your friends.',
+      text: invited ? 'Somebody sent you an invite to a space.' : 'Group chat the server cannot read.',
     }),
     fresh,
     known,

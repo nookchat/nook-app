@@ -175,9 +175,8 @@ function section(id: string, cls: string, children: (Node | null)[]): HTMLElemen
   return el
 }
 
-function heading(kicker: string, title: string, text: string): HTMLElement {
+function heading(title: string, text: string): HTMLElement {
   return h('div', { class: 'lp-heading' }, [
-    h('p', { class: 'lp-section-kicker', text: kicker }),
     h('h2', { class: 'lp-section-title', text: title }),
     h('p', { class: 'lp-section-text', text }),
   ])
@@ -191,16 +190,16 @@ function features(): HTMLElement {
       h('p', { class: 'lp-card-text', text }),
     ])
   return section('lp-features', 'lp-features', [
-    heading('Everything a group needs', 'Talk the way you already do.', 'Channels on the left, the conversation in the middle, and who is here on the right. If you have used Discord, you already know your way around.'),
+    heading('Channels on the left, chat in the middle.', 'Who is here is on the right. If you have used Discord, you already know your way around.'),
     h('div', { class: 'lp-cards' }, [
-      card('hash', 'Text channels', 'Replies, reactions, threads, pins, edits, search, emoji and GIFs. Markdown and code, too.'),
-      card('volume', 'Voice channels', 'Drop in and talk. Noise removal, mute and deafen, and a volume for each person.'),
+      card('hash', 'Text channels', 'Replies, reactions, threads, pins, edits, search, emoji and GIFs, with Markdown and code.'),
+      card('volume', 'Voice channels', 'Join and talk, with noise removal, mute, deafen and a volume for each person.'),
       card('monitor', 'Screen share', 'Share a screen or a window from a voice channel, up to 1080p, with its sound.'),
       card('video', 'Camera', 'Turn your camera on in a voice channel or a call. Each one is a tile above the chat.'),
       card('phone', 'Messages and calls', 'Direct messages from all your spaces in one place, and a call that rings the other person.'),
       card('paperclip', 'Files', 'Pictures, videos and files up to 100 MB each, with previews in the chat.'),
       card('music', 'Soundboard and notes', 'Play a sound to the room, keep notes for the space, and set a status.'),
-      card('crown', 'Levels', 'Owner, Admin, Moderator, Member and levels of your own decide who can do what.'),
+      card('crown', 'Levels', 'Give people Owner, Admin, Moderator or Member, or make levels of your own, to set who can do what.'),
       card('game', 'Desktop app', 'Show what you play, pick the window to share, and keep clips of your games.'),
     ]),
   ])
@@ -220,7 +219,7 @@ function privacy(): HTMLElement {
   return section('lp-privacy', 'lp-privacy', [
     h('div', { class: 'lp-privacy-grid' }, [
       h('div', {}, [
-        heading('End-to-end encrypted', 'The server keeps what it cannot read.', 'Each device signs and encrypts what it writes before it sends it. The servers store and pass on data they cannot open, and they cannot write a message in your name.'),
+        heading('How a message gets to your friends.', 'Each device signs and encrypts what it writes before it sends it. A server stores and passes on data it cannot open, and it cannot write a message in your name.'),
         h('div', { class: 'lp-key' }, [
           link,
           h('p', { class: 'lp-key-text', text: 'A space’s invite holds its key after the #. A browser never sends that part to a server.' }),
@@ -229,9 +228,9 @@ function privacy(): HTMLElement {
       h('ol', { class: 'lp-steps' }, [
         step(1, 'You write', 'A message, a file, a reaction or a name.'),
         step(2, 'Your device signs it', 'With a key that never leaves your devices, so nobody else can write as you.'),
-        step(3, 'Your device locks it', 'With the space’s key, using AES-256-GCM. Each file gets a key of its own.'),
-        step(4, 'A server passes it on', 'It keeps the locked copy, and sends it to the others.'),
-        step(5, 'Your friends open it', 'Each device unlocks it and checks who wrote it.'),
+        step(3, 'Your device encrypts it', 'With the space’s key, using AES-256-GCM. Each file gets a key of its own.'),
+        step(4, 'A server passes it on', 'It keeps the encrypted copy and sends it to the others.'),
+        step(5, 'Your friends open it', 'Each device decrypts it and checks who wrote it.'),
       ]),
     ]),
     h('p', { class: 'lp-privacy-foot' }, [
@@ -250,7 +249,7 @@ function servers(): HTMLElement {
   return section('lp-servers', 'lp-servers', [
     h('div', { class: 'lp-servers-grid' }, [
       h('div', {}, [
-        heading('Yours to run', 'Run it yourself, or with friends.', 'Spaces live on a Nook server that you or a friend runs. One command sets one up on a small Linux machine.'),
+        heading('Run it yourself, or with friends.', 'Spaces live on a Nook server that you or a friend runs on a small Linux machine.'),
         h('ul', { class: 'lp-points' }, [
           point('server', 'One command', 'It makes the secrets, gets a certificate, and starts the server and a relay for calls.'),
           point('people', 'A cluster with friends', 'Several servers keep a copy of each space. When one stops, the app moves to the next.'),
@@ -289,11 +288,11 @@ function download(here: HTMLButtonElement): HTMLElement {
       action,
     ])
   return section('lp-download', 'lp-download', [
-    heading('Wherever you are', 'On your computer, in a browser, on your phone.', 'One account on all of them. Link a new device with a QR code, and your spaces come along.'),
+    heading('On your computer, in a browser, on your phone.', 'One account on all of them. Link a new device with a QR code, and your spaces come along.'),
     h('div', { class: 'lp-places' }, [
       place('monitor', 'Desktop app', 'For macOS, Windows and Linux. It updates itself, and adds game activity, a window picker and clips.', getDesktop),
-      place('window', 'In a browser', 'Nothing to install. Voice, screen share and notifications work right here.', here),
-      place('device', 'On a phone', 'Open Nook and add it to your home screen. Chat and voice come with you.', null),
+      place('window', 'In a browser', 'Nothing to install. Voice, screen share and notifications work in the browser.', here),
+      place('device', 'On a phone', 'Open Nook in your phone’s browser and add it to your home screen. Chat and voice work there too.', null),
     ]),
   ])
 }
@@ -302,7 +301,7 @@ function closing(start: HTMLButtonElement, signIn: HTMLButtonElement): HTMLEleme
   return section('lp-start', 'lp-closing', [
     h('div', { class: 'lp-closing-ghost' }, [ghost({ mood: 'idle', size: 72, label: 'The Nook ghost' })]),
     h('h2', { class: 'lp-closing-title', text: 'Make a private space for your group.' }),
-    h('p', { class: 'lp-closing-text', text: 'Pick a name, make a space, and send the invite. It takes a minute.' }),
+    h('p', { class: 'lp-closing-text', text: 'Pick a name, make a space, and send the invite.' }),
     h('div', { class: 'lp-actions center' }, [start, signIn]),
   ])
 }

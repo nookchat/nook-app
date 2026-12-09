@@ -136,13 +136,13 @@ export function tour(invited: boolean, actions: { done(): void; back(): void }):
       scene: spaceScene(),
     },
     {
-      title: 'Talk, watch, play',
+      title: 'Talk and share your screen',
       text: 'Write in a channel, hop into voice, turn on your camera, or share your screen so everybody watches together.',
       scene: featureScene(),
     },
     {
-      title: 'Only yours to read',
-      text: 'What you write is sealed on your device before it leaves. Spaces live on Nook servers anybody can run, and a server keeps what it cannot read.',
+      title: 'Encrypted on your device',
+      text: 'Your device encrypts what you write before it leaves. Spaces live on Nook servers that anybody can run, and a server cannot read them.',
       scene: sealScene(),
     },
     {
