@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-09-2',
+    title: 'Write notes together',
+    items: [
+      'Two people can now type in the same note at once, and nobody loses what they wrote.',
+      'What others type shows up in a moment, right where they are writing, and your cursor stays put.',
+    ],
+  },
+  {
     id: '2026-12-09',
     title: 'Quicker updates',
     items: [

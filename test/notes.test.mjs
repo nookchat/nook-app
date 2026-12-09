@@ -42,6 +42,26 @@ try {
   check('Bob sees a note open to everybody', await poll(async () => (await noteTitles(bob)).includes('Plans'), 10_000))
   check('the note in the list has no button of its own', (await alice.locator('.rail-row .person-more').count()) === 0)
 
+  // Two people write in the note at once: both keep what they wrote, and the cursor stays put.
+  const source = '.note-source'
+  const textOf = (page) => page.locator(source).inputValue()
+  await bob.click('.rail-item:has-text("Plans")')
+  await bob.waitForSelector('.note-view:not(.hidden)')
+  await alice.fill(source, 'one\ntwo\nthree')
+  await alice.locator(source).blur()
+  check('Bob sees what Alice wrote', await poll(async () => (await textOf(bob)) === 'one\ntwo\nthree', 10_000), await textOf(bob))
+  await alice.locator(source).evaluate((el) => (el.focus(), el.setSelectionRange(3, 3)))
+  await bob.locator(source).evaluate((el) => (el.focus(), el.setSelectionRange(13, 13)))
+  await Promise.all([alice.keyboard.type(' alpha', { delay: 40 }), bob.keyboard.type(' omega', { delay: 40 })])
+  const both = 'one alpha\ntwo\nthree omega'
+  check('both keep what they wrote, at once', await poll(async () => (await textOf(alice)) === both && (await textOf(bob)) === both, 10_000), `${JSON.stringify(await textOf(alice))} / ${JSON.stringify(await textOf(bob))}`)
+  check('the note in the log has both', await poll(async () => (await alice.evaluate(async () => {
+    const { spaces } = await import('/src/space/registry.ts')
+    return spaces.all()[0].chat.notes()[0].text
+  })) === both, 10_000))
+  await alice.keyboard.type('!')
+  check("Alice's cursor stayed in her own words", await poll(async () => (await textOf(bob)).startsWith('one alpha!\n'), 10_000), await textOf(bob))
+
   const tools = await alice.locator('.note-tools button').evaluateAll((b) => b.map((x) => x.getAttribute('aria-label')))
   check('the note bar has rename, who can see it, and delete', tools.length === 3 && tools[0] === 'Rename' && tools.at(-1) === 'Delete the note', tools.join(' | '))
   check('the name is shown once, at the top', (await alice.locator('.note-bar input').count()) === 0 && (await alice.locator('.channel-name').textContent()).includes('Plans'))

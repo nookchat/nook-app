@@ -1,6 +1,7 @@
 import { toHex } from '../bytes'
 import { hasMedia } from '../pictures'
 import { publicKeyOf, sign, verify } from './identity'
+import { NoteTexts, type TextStep } from './note-text'
 
 const EVENT_KINDS = [
   'said',
@@ -429,6 +430,8 @@ export class RoomLog {
   private memoFrom: LogEvent[] | null = null
   private memoFounder = ''
   private readonly memo = new Map<string, unknown>()
+  /** The notes' texts as last folded: a change added at the end folds in alone. */
+  private readonly noteTexts = new NoteTexts(MAX_TEXT)
 
   constructor(room: string) {
     this.room = room
@@ -981,7 +984,7 @@ export class RoomLog {
    * whiteboardRecords.
    */
   whiteboards(): WhiteboardInfo[] {
-    return this.cached('whiteboards', () => this.foldNotes('whiteboard').map(({ text: _, ...board }) => board))
+    return this.cached('whiteboards', () => this.foldNotes('whiteboard').map(({ text: _, version: __, ...board }) => board))
   }
 
   /**
@@ -1017,6 +1020,7 @@ export class RoomLog {
     // Its maker wrote to it first, in the order the server kept them. Not first by place, which
     // anybody can sign as earlier, and so take a note over.
     const makers = new Map<string, string>()
+    const steps = new Map<string, TextStep[]>()
     const arrived = this.all()
       .filter((e) => e.kind === kind && e.body.gone !== true)
       .sort((a, b) => this.arrivedAt(a.id) - this.arrivedAt(b.id))
@@ -1032,7 +1036,7 @@ export class RoomLog {
       if (!note) {
         if (e.body.gone === true) continue
         const maker = makers.get(id) ?? e.author
-        note = { id, title: 'Untitled', text: '', maker, by: e.author, at: e.at, lamport: e.lamport, levels: [] }
+        note = { id, title: 'Untitled', text: '', version: '', maker, by: e.author, at: e.at, lamport: e.lamport, levels: [] }
         notes.set(id, note)
       }
       const keeper = e.author === note.maker || auth.can(e.author, 'channels')
@@ -1045,12 +1049,22 @@ export class RoomLog {
       if (!mayOpenNote(auth, e.author, note)) continue
       if (Array.isArray(e.body.levels) && keeper) note.levels = cleanLevelIds(e.body.levels)
       if (typeof e.body.title === 'string') note.title = cleanNoteTitle(e.body.title) || 'Untitled'
-      if (kind === 'note' && typeof e.body.text === 'string') note.text = e.body.text.slice(0, MAX_TEXT)
-      const changed = typeof e.body.title === 'string' || (kind === 'note' ? typeof e.body.text === 'string' : Array.isArray(e.body.records))
+      const writes = kind === 'note' && (typeof e.body.text === 'string' || e.body.edits !== undefined)
+      if (writes) {
+        let list = steps.get(id)
+        if (!list) steps.set(id, (list = []))
+        const base = typeof e.body.base === 'string' ? e.body.base : undefined
+        list.push({ id: e.id, base, text: e.body.text as string | undefined, edits: e.body.edits })
+      }
+      const changed = typeof e.body.title === 'string' || (kind === 'note' ? writes : Array.isArray(e.body.records))
       if (!changed) continue
       note.by = e.author
       note.at = e.at
       note.lamport = e.lamport
+    }
+    if (kind === 'note') {
+      for (const note of notes.values()) Object.assign(note, this.noteTexts.fold(note.id, steps.get(note.id) ?? []))
+      this.noteTexts.keepOnly(new Set(notes.keys()))
     }
     return [...notes.values()]
       .filter((note) => mayOpenNote(auth, this.me, note))
@@ -1836,6 +1850,8 @@ export interface NoteInfo {
   title: string
   /** Markdown. */
   text: string
+  /** The id of the change the text is at, for the next change to name as its base. '' before any. */
+  version: string
   maker: string
   /** Who wrote the newest version, and when by their clock. */
   by: string
@@ -1846,7 +1862,7 @@ export interface NoteInfo {
 }
 
 /** A whiteboard: a note with shapes in place of text. */
-export type WhiteboardInfo = Omit<NoteInfo, 'text'>
+export type WhiteboardInfo = Omit<NoteInfo, 'text' | 'version'>
 
 /** One tldraw record, as somebody wrote it. tldraw's own store checks the rest before the board draws it. */
 export interface WhiteboardRecord {

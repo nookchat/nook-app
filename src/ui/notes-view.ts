@@ -1,12 +1,20 @@
 import type { NoteInfo } from '../store/log'
+import { diffText, mergeText } from '../store/text-merge'
 import { clear, h } from './dom'
 import { renderMarkdown } from './markdown'
 
-const SAVE_AFTER_MS = 1200
+/** A pause this long in the typing sends what was written. */
+const SAVE_AFTER_MS = 400
+/** And typing that does not pause is sent this often, so others see it as it comes. */
+const SAVE_WITHIN_MS = 1500
 const PREVIEW_AFTER_MS = 120
 
 export interface NoteHooks {
-  save(id: string, title: string | undefined, text: string | undefined): Promise<void>
+  /**
+   * Sends the text, written from the version `base` whose text was `was`. Returns the note as it
+   * is once that is in, or nothing when the note is gone.
+   */
+  save(id: string, base: string, was: string, text: string): Promise<NoteInfo | undefined>
   nameOf(key: string): string
   /** The buttons in the note's bar, for what may be done to it. */
   tools(note: NoteInfo): HTMLElement[]
@@ -22,11 +30,16 @@ export class NoteEditor {
   /** The note's buttons. The space puts them in its head, in place of search and the pins. */
   readonly tools = h('div', { class: 'note-tools row' })
   private note: NoteInfo | null = null
-  /** What we last sent or took in, to tell our own changes from theirs. */
+  /** The version of the note the box was last in step with, and its text. What differs is ours. */
+  private version = ''
   private shownText = ''
   private saveTimer: number | null = null
+  /** When the oldest change not yet sent was made. */
+  private dirtySince: number | null = null
   private previewTimer: number | null = null
   private saving = false
+  /** More was written while a save was on its way. */
+  private again = false
 
   constructor(hooks: NoteHooks) {
     this.hooks = hooks
@@ -56,14 +69,19 @@ export class NoteEditor {
     return this.note?.id ?? null
   }
 
-  /** Shows a note. Calling it again with a newer version takes in the changes that are not ours. */
+  /**
+   * Shows a note. Calling it again with a newer version takes in what others changed, around
+   * what we are writing, and leaves the cursor where it was in the text.
+   */
   show(note: NoteInfo): void {
     const other = this.note?.id !== note.id
     if (other) {
       this.saveNow()
       this.note = note
+      this.version = note.version
       this.shownText = note.text
       this.source.value = note.text
+      this.dirtySince = null
       this.drawReader()
       this.root.classList.remove('hidden')
       this.paintStatus()
@@ -71,16 +89,28 @@ export class NoteEditor {
       return
     }
     this.note = note
-    // Somebody else changed it: take it, unless we have changes of our own waiting.
-    if (note.text !== this.shownText && this.source.value === this.shownText) {
-      this.shownText = note.text
-      const at = this.source.selectionStart
-      this.source.value = note.text
-      if (document.activeElement === this.source) this.source.setSelectionRange(at, at)
-      this.drawReader()
-    }
+    // While a save is on its way, its answer brings the newest version.
+    if (!this.saving) this.takeIn(note)
     this.paintStatus()
     this.paintTools()
+  }
+
+  /** Puts what others changed since our version into the box, keeping what we wrote since. */
+  private takeIn(note: NoteInfo): void {
+    if (note.version === this.version && note.text === this.shownText) return
+    const value = this.source.value
+    // Ours goes after theirs, as it will in the log when it is sent.
+    const merged = value === this.shownText ? note.text : mergeText(this.shownText, note.text, value)
+    this.version = note.version
+    this.shownText = note.text
+    if (merged !== value) {
+      const top = this.source.scrollTop
+      // From the end, so each hunk's place is still right. The selection moves with the text.
+      for (const [from, to, text] of diffText(value, merged).reverse()) this.source.setRangeText(text, from, to, 'preserve')
+      this.source.scrollTop = top
+      this.drawReader()
+    }
+    if (this.source.value !== this.shownText && this.saveTimer === null) this.later()
   }
 
   private paintTools(): void {
@@ -116,8 +146,11 @@ export class NoteEditor {
 
   private later(): void {
     this.paintStatus()
+    const now = Date.now()
+    this.dirtySince ??= now
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer)
-    this.saveTimer = window.setTimeout(() => this.saveNow(), SAVE_AFTER_MS)
+    const wait = Math.max(0, Math.min(SAVE_AFTER_MS, this.dirtySince + SAVE_WITHIN_MS - now))
+    this.saveTimer = window.setTimeout(() => this.saveNow(), wait)
   }
 
   private saveNow(): void {
@@ -125,20 +158,36 @@ export class NoteEditor {
     this.saveTimer = null
     const note = this.note
     if (!note) return
+    if (this.saving) {
+      this.again = true
+      return
+    }
     const text = this.source.value
     if (text === this.shownText) return
-    this.shownText = text
+    this.dirtySince = null
     this.saving = true
     this.paintStatus()
+    const id = note.id
     void this.hooks
-      .save(note.id, undefined, text)
+      .save(id, this.version, this.shownText, text)
+      .then((fresh) => {
+        if (this.note?.id !== id || !fresh) return
+        // What we sent is in. The note as it is now may hold others' changes as well.
+        this.saving = false
+        this.shownText = text
+        this.version = ''
+        this.takeIn(fresh)
+      })
       .catch(() => {
-        // Put it back as unsaved so the next edit, or leaving, tries again.
-        this.shownText = ''
+        // Still unsaved: the next edit, or leaving, tries again.
       })
       .finally(() => {
         this.saving = false
         this.paintStatus()
+        if (this.again) {
+          this.again = false
+          this.saveNow()
+        }
       })
   }
 

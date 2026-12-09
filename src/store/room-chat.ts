@@ -2,6 +2,7 @@ import { fromBase64, toBase64 } from '../bytes'
 import { mentionsMe } from '../chat'
 import { loadIdentity, sharedKey } from './identity'
 import { openEvents } from './verify-pool'
+import { diffText } from './text-merge'
 import { makeHook } from '../space/webhook'
 import {
   botBody,
@@ -103,12 +104,27 @@ export class RoomChat {
     return this.log.notes()
   }
 
-  /** Makes the note when the id is new. Leave title or text undefined to keep what is there. */
-  saveNote(id: string, title?: string, text?: string): Promise<LogEvent> {
+  /**
+   * Makes the note when the id is new. Leave title or text undefined to keep what is there. With
+   * `base`, the version the text was written from, what others changed since then is kept.
+   */
+  saveNote(id: string, title?: string, text?: string, base?: string): Promise<LogEvent> {
     const body: Record<string, unknown> = { id }
     if (title !== undefined) body.title = cleanNoteTitle(title) || 'Untitled'
     if (text !== undefined) body.text = trimToWire(text, MAX_TEXT)
+    if (text !== undefined && base) body.base = base
     return this.write('note', body)
+  }
+
+  /**
+   * Changes a note's text from the version `base`, whose text was `was`. Only the parts that
+   * changed go out, and what others changed since that version is kept.
+   */
+  editNote(id: string, base: string, was: string, text: string): Promise<LogEvent> {
+    if (!base) return this.saveNote(id, undefined, text)
+    const edits = diffText(was, text)
+    if (new TextEncoder().encode(JSON.stringify(edits)).length > MAX_TEXT) return this.saveNote(id, undefined, text, base)
+    return this.write('note', { id, base, edits })
   }
 
   whiteboards(): WhiteboardInfo[] {

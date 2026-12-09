@@ -531,7 +531,8 @@ server.registerTool(
       const note = findNote(space, which)
       if (title === undefined && text === undefined) throw new Error('Give a title, text, or both.')
       const body = text !== undefined && append ? `${note.text.replace(/\s+$/, '')}${note.text.trim() ? '\n\n' : ''}${text}` : text
-      await writeIn(space, (chat) => chat.saveNote(note.id, title, body))
+      // Written from this version: what somebody changes meanwhile is kept.
+      await writeIn(space, (chat) => chat.saveNote(note.id, title, body, note.version))
       return say(`Saved the note "${title?.trim() || note.title}" [${note.id}].`)
     },
   ),

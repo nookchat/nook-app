@@ -179,6 +179,17 @@ with voice does it.
   the space's key, as a channel kept to some levels is, so a changed app in
   the hands of anybody in the space could read it. The list of channels and
   notes has no buttons; a right click opens the actions.
+  Several people can write in a note at once. A pause in the typing, or a
+  second and a half of it, sends only what changed, as hunks against the
+  version it was written from (`src/store/text-merge.ts`). When somebody
+  else's change came in between, the fold merges the two
+  (`src/store/note-text.ts`): changes in different places both stay, and
+  where they meet, what either took out stays out and what either wrote
+  goes in, so nobody's typing is lost. Every device folds the log in the
+  same order, so every device ends on the same text. The box takes in what
+  others write around what you are writing, and the cursor stays put. A
+  whole text with no version, as older apps send, still takes the place
+  of what was there.
 - **Whiteboards**, under the notes, open [tldraw](https://tldraw.dev) in
   place of the chat, and everybody in the space can draw on one at once.
   Each change to a shape is a line in the log, sealed like a note, and the
@@ -584,6 +595,8 @@ src/
     identity.ts       the key pair that makes you you, kept on the device
     log.ts            signed, immutable events and what they add up to
     room-chat.ts      one room's conversation, on top of the log
+    note-text.ts      a note's text, folded from its changes
+    text-merge.ts     the diff and the merge for two people writing at once
     server-spaces.ts  your sealed record of spaces on each server
     prefs.ts          the preferences that ride in that record, newest wins
     verify-pool.ts    signature checks on Web Workers

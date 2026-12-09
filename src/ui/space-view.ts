@@ -2328,7 +2328,12 @@ export class SpaceView {
     this.noteList = h('div', { class: 'rail-list' })
     this.noteListSig = null
     this.noteEditor = new NoteEditor({
-      save: (id, title, text) => this.publish((c) => c.saveNote(id, title, text)),
+      save: async (id, base, was, text) => {
+        const chat = this.chat
+        if (!chat) return undefined
+        await chat.editNote(id, base, was, text)
+        return chat.notes().find((n) => n.id === id)
+      },
       nameOf: (key) => this.chat?.nameOf(key) || shortKey(key),
       tools: (note) => this.pageTools('note', note),
     })
