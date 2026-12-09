@@ -75,9 +75,11 @@ export function watchForUpdates(given: UpdateHooks): void {
   // The first worker also takes over the page, so only a swap that was asked for reloads.
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (asked) window.location.reload()
+    else sayWhoIsHere()
   })
 
   void navigator.serviceWorker.ready.then((reg) => {
+    sayWhoIsHere()
     const offer = (worker: ServiceWorker, askedFor = false): void => void offerNow(worker, askedFor)
     const offerNow = async (worker: ServiceWorker, askedFor: boolean): Promise<void> => {
       // With no worker in charge, this is the first visit: nothing is old yet.
@@ -85,6 +87,12 @@ export function watchForUpdates(given: UpdateHooks): void {
       if (offered === worker && document.querySelector('.update-pop')) return
       if (offered === worker && snoozed && !askedFor) return
       offered = worker
+      // This page came from the network, and is that version already: it takes charge with no reload.
+      if (await keepsThisPage(worker)) {
+        webWaiting = null
+        worker.postMessage({ type: 'nook-update' })
+        return
+      }
       const update = async (): Promise<void> => {
         asked = true
         // The loading screen from here on, so the reload goes from one to the other with no flash.
@@ -156,6 +164,31 @@ export function watchForUpdates(given: UpdateHooks): void {
         void webWaiting.update()
       }
     })
+  })
+}
+
+/**
+ * Tells the service worker whether anybody is signed in here. Somebody not signed in gets the newest
+ * page from the network, as they see the page about Nook; anybody else gets the kept one at once.
+ */
+export function sayWhoIsHere(): void {
+  if (!('serviceWorker' in navigator)) return
+  navigator.serviceWorker.controller?.postMessage({ type: 'nook-signed-out', value: hooks.signedOut() })
+}
+
+/** Whether a worker keeps this page's own script: then this page is its version already. */
+function keepsThisPage(worker: ServiceWorker): Promise<boolean> {
+  const script = document.querySelector<HTMLScriptElement>('script[type="module"][src]')
+  if (!script) return Promise.resolve(false)
+  return new Promise((done) => {
+    const channel = new MessageChannel()
+    // A version from before it could answer says nothing.
+    const timer = window.setTimeout(() => done(false), 1000)
+    channel.port1.onmessage = (ev: MessageEvent) => {
+      window.clearTimeout(timer)
+      done(ev.data === true)
+    }
+    worker.postMessage({ type: 'nook-keeps', href: script.src }, [channel.port2])
   })
 }
 

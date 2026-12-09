@@ -10,8 +10,8 @@
     <meta name="theme-color" content="#FDF6F3" />
     <!-- Before the first paint, and from a file: the page allows no inline script. -->
     <script src="./boot-theme.js"></script>
-    <!-- Brings the account over from cathode.video, the old home, once: see the file. -->
-    <script src="./boot-move.js"></script>
+    <!-- Somebody not signed in sees the page about Nook at once, not the loading screen: see the file. -->
+    <script src="./boot-landing.js"></script>
     <meta
       name="description"
       content="End-to-end encrypted text channels, voice and screen sharing. Your device encrypts and signs every message, and spaces live on a Nook server that you or a friend can run."
@@ -52,6 +52,10 @@
         transition: opacity 0.28s ease, transform 0.28s ease;
       }
       #boot.gone { opacity: 0; transform: scale(1.02); pointer-events: none; }
+      /* The page about Nook that the build drew into #app (scripts/draw-landing.mjs) shows only for
+         somebody not signed in (public/boot-landing.js), and then in place of the loading screen. */
+      html:not(.nook-landing-first) .nook-prerender { display: none; }
+      html.nook-landing-first:has(.nook-prerender) #boot { display: none; }
       #boot .boot-stage { position: relative; width: 104px; height: 104px; }
       #boot .boot-ghost {
         position: absolute; left: 0; top: 0; width: 104px; height: 104px; overflow: visible;

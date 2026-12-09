@@ -31,7 +31,7 @@
                 <data android:scheme="nook" />
             </intent-filter>
 
-            <!-- An invite link to the home site, or to the old one. Android opens it here once the site's assetlinks.json names this app. -->
+            <!-- An invite link to the home site. Android opens it here once the site's assetlinks.json names this app. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -39,8 +39,6 @@
                 <data android:scheme="https" />
                 <data android:host="nookchat.app" />
                 <data android:host="www.nookchat.app" />
-                <data android:host="cathode.video" />
-                <data android:host="www.cathode.video" />
                 <data android:path="/" />
             </intent-filter>
 

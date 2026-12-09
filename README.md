@@ -1,6 +1,6 @@
 # Nook
 
-**[cathode.video](https://cathode.video)**
+**[nookchat.app](https://www.nookchat.app)**
 
 Chat, voice and screen share, in spaces that live on Nook servers. Anybody
 can run a server from the Docker image in `server/`, and a few people can join
@@ -282,36 +282,13 @@ a direct message or a mention in any of them reaches you wherever you are.
 Nothing about a space is written to IndexedDB or local storage.
 
 **The move to nookchat.app.** The home site was `cathode.video`, and is
-`nookchat.app` now. A browser keeps each site's storage apart, so what Nook
-kept on the old site (your key, your name, your servers, your settings) is not
-on the new one by itself. It comes over once, with nothing to click
-(`public/boot-move.js`, `public/move.html`):
-
-- A browser that opens the new site with no account goes to the old site's
-  `move.html` and back, before the page starts. The new page makes a key pair
-  for the trip and sends only its public key. The old site seals everything
-  Nook kept there for that key, and the new page opens it, keeps it, and
-  starts again as you, where you were. A browser with nothing on the old site
-  comes back with nothing, and is welcomed. Either way it goes once, ever.
-- The new page takes only an answer to its own trip, made in the last five
-  minutes, so a link with a made up answer does nothing.
-- An old link or bookmark in a browser tab goes on to the same place on the
-  new site, with its code, and brings the account the same way.
-- The desktop app stays on the old site, where its account is. So does an app
-  on a home screen, whose storage is its own; Link a device moves it. The
-  Android app starts on the new site with nothing to bring.
-- The old site must keep serving the page, not send it on to the new one, or
-  `move.html` cannot read what it kept.
-
-`node test/home-move.test.mjs` opens the page under both names, through a
-proxy with a certificate made for the run, as Chrome takes `.app` only over
-HTTPS. `MOVE_ENGINE=webkit` runs it in WebKit, Safari's engine. WebKit lets no
-HTTPS page call a server on `http://localhost`, so there it checks what each
-site's storage holds, and leaves out opening the space.
-
-A trip that does not start in 10 seconds lets the page start as it is, and a
-trip that never came back is made again on the next visit, three times at
-most.
+`www.nookchat.app` now. Nothing loads the old site any more. The desktop app
+kept its account in the old site's storage, which Chromium keeps apart from the
+new site's, so on its first start on the new home it copies the account across,
+once, before its window opens (`desktop/move-home.cjs`). It never asks the old
+site: while it copies, the shell answers for both sites itself with an empty
+page, so the copy works with the old domain gone. It copies only Nook's own
+keys, and only into a new home that has no account yet.
 
 **A backup.** Settings, Your account, Save a backup, saves your account
 as one small file, with a password if you want one, and Settings says when
@@ -423,7 +400,7 @@ https://nookchat.app/#K7M2-9QPT-VB2W@nook.example.org,nook.friend.net
 
 Every link people share, an invite or a device link, starts with
 `https://nookchat.app` when the page came from the home site, with or without
-`www`, or from `cathode.video`, its old address (`shareBase` in `src/room.ts`).
+`www` (`shareBase` in `src/room.ts`).
 A copy of Nook served elsewhere, such as `localhost`, uses its own address.
 
 The code uses Crockford's base32 alphabet, which leaves out I, L, O and U, so
@@ -728,7 +705,7 @@ trackpad pinch, or `+` and `-`, zooms. A drag moves a zoomed picture.
   Android freezes it. `android/README.md` says how to build it and send it to
   Google Play.
 - **Desktop:** `desktop/` is an Electron shell around the site. It loads
-  `https://cathode.video`, so invite links stay the same, and it adds a picker
+  `https://www.nookchat.app`, so invite links stay the same, and it adds a picker
   for a screen or a window. On Windows it can share the system sound too. It
   also tells the page what game you are playing: `desktop/games.cjs` looks at
   the running programs every 15 seconds, while Settings lets it.
@@ -804,7 +781,7 @@ in `test/`, against a real server, Postgres and Chrome.
 
 ```sh
 cd desktop && npm install
-npm start              # against https://cathode.video
+npm start              # against https://www.nookchat.app
 npm run dev            # against the Vite server on localhost:5173
 npm run dist:mac       # or dist:win, dist:linux; the builds go in desktop/release
 ```

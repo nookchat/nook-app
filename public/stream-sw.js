@@ -23,6 +23,13 @@ const APP_HOME = new URL('./', self.registration.scope).href
 // The emoji pictures are too many to keep up front, so each is kept the first time a page shows it.
 const EMOJI_CACHE = 'nook-emoji-17.0.3'
 const EMOJI_HOME = new URL('./emoji/', self.registration.scope).href
+// Whether nobody is signed in here, as the page last said. Kept in a cache of its own, which a new
+// version keeps, since a worker can be stopped and started again at any time.
+const STATE_CACHE = 'nook-state'
+const SIGNED_OUT = new URL('./nook-state/signed-out', self.registration.scope).href
+let signedOut = null
+/** How long somebody not signed in waits for the newest page from the network, before the kept one. */
+const FRESH_MS = 3000
 
 self.addEventListener('install', (ev) => {
   ev.waitUntil(
@@ -40,8 +47,22 @@ self.addEventListener('install', (ev) => {
 })
 
 self.addEventListener('message', (ev) => {
-  if (ev.data?.type === 'nook-update') void self.skipWaiting()
+  const type = ev.data?.type
+  if (type === 'nook-update') void self.skipWaiting()
+  // Whether this version keeps a file: the page asks with its own script, to know if it is this version.
+  if (type === 'nook-keeps') ev.ports[0]?.postMessage(APP_FILES.has(ev.data.href))
+  if (type === 'nook-signed-out') {
+    signedOut = !!ev.data.value
+    ev.waitUntil(
+      caches.open(STATE_CACHE).then((cache) => (signedOut ? cache.put(SIGNED_OUT, new Response('1')) : cache.delete(SIGNED_OUT))),
+    )
+  }
 })
+
+async function isSignedOut() {
+  if (signedOut === null) signedOut = !!(await caches.match(SIGNED_OUT, { cacheName: STATE_CACHE }).catch(() => null))
+  return signedOut
+}
 
 self.addEventListener('activate', (ev) => {
   ev.waitUntil(
@@ -112,7 +133,8 @@ self.addEventListener('fetch', (ev) => {
   // Every page of the app is the same page: the room is in the #, which is never sent.
   // A page of its own, such as how-it-works.html, is itself.
   if (ev.request.mode === 'navigate') {
-    ev.respondWith(fromApp(url.href.endsWith('.html') && APP_FILES.has(url.href) ? url.href : APP_HOME, ev.request))
+    const href = url.href.endsWith('.html') && APP_FILES.has(url.href) ? url.href : APP_HOME
+    ev.respondWith(href === APP_HOME ? home(ev.request) : fromApp(href, ev.request))
     return
   }
   if (APP_FILES.has(url.href)) ev.respondWith(fromApp(url.href, ev.request))
@@ -126,6 +148,19 @@ async function emojiArt(href, request) {
   const res = await fetch(request)
   if (res.ok) void cache.put(href, res.clone()).catch(() => undefined)
   return res
+}
+
+/**
+ * The app's page. Somebody signed in gets the kept one, with no wait for the network. Somebody not
+ * signed in sees the page about Nook, so they get the newest one from the network, and the kept one
+ * only when the network is slow or gone. The newest page loads files this version does not keep,
+ * and those come from the network.
+ */
+async function home(request) {
+  if (!(await isSignedOut())) return fromApp(APP_HOME, request)
+  const fresh = fetch(request).then((res) => (res.ok ? res : null), () => null)
+  const late = new Promise((done) => setTimeout(() => done(null), FRESH_MS))
+  return (await Promise.race([fresh, late])) ?? fromApp(APP_HOME, request)
 }
 
 async function fromApp(href, request) {

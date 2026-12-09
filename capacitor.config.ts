@@ -4,7 +4,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 // invite links stay the same and the site's own updates reach it. NOOK_URL points it at another
 // home, such as the Vite server on http://localhost:5173 through `adb reverse`.
 // nookchat.app sends a page to www.nookchat.app, and the shell gives any other site to the browser,
-// so it loads the www site itself and lets both hosts in, and those of the old home.
+// so it loads the www site itself and lets both hosts in.
 const home = process.env.NOOK_URL || 'https://www.nookchat.app'
 
 const config: CapacitorConfig = {
@@ -16,7 +16,7 @@ const config: CapacitorConfig = {
     url: home,
     cleartext: home.startsWith('http://'),
     errorPath: 'offline.html',
-    allowNavigation: ['nookchat.app', 'www.nookchat.app', 'cathode.video', 'www.cathode.video'],
+    allowNavigation: ['nookchat.app', 'www.nookchat.app'],
   },
   android: {
     path: 'android',

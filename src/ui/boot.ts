@@ -12,9 +12,23 @@ const FADE_MS = 280
 /** The full bar shows this long before the screen goes. */
 const FULL_MS = 220
 
-const first = document.getElementById('boot')
+const drawn = document.getElementById('boot')
 /** A copy, for an update to show again once the first one has gone. */
-const template = first?.cloneNode(true) as HTMLElement | undefined
+const template = drawn?.cloneNode(true) as HTMLElement | undefined
+/**
+ * The page about Nook that the build drew into index.html. For somebody not signed in it shows in
+ * place of this screen (public/boot-landing.js), so the screen goes now, and the app puts the live
+ * page in its place. For anybody else it is not wanted, and goes.
+ */
+const landing = document.querySelector('.nook-prerender')
+const landingFirst = !!landing && document.documentElement.classList.contains('nook-landing-first')
+if (landing && !landingFirst) {
+  landing.remove()
+  // Its stylesheet goes too, so its rules cost the app nothing. The welcome brings it back if it is wanted.
+  document.querySelector('link[rel="stylesheet"][data-nook-landing]')?.remove()
+}
+if (landingFirst) drawn?.remove()
+const first = landingFirst ? null : drawn
 let screen: HTMLElement | null = first
 let reached = 0
 let saying = ''

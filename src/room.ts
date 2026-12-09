@@ -120,8 +120,8 @@ export async function deriveRoom(secret: string, password = ''): Promise<Room> {
 
 /** The home site. Every link people share points here, whichever of its addresses the page came from. */
 const HOME = 'https://nookchat.app'
-/** The home site, with or without www, and the address it had before. */
-const HOME_HOST = /^(www\.)?(nookchat\.app|cathode\.video)$/i
+/** The home site, with or without www. */
+const HOME_HOST = /^(www\.)?nookchat\.app$/i
 
 /** Where a link people share starts: the home site, or this page when it is a copy of Nook served elsewhere. */
 export function shareBase(): string {

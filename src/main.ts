@@ -19,7 +19,7 @@ import { fitKeyboard } from './ui/keyboard'
 import { installTips } from './ui/tip'
 import { watchPlaying } from './net/playing'
 import { SOUND_HELD } from './net/unlock'
-import { watchForDesktopUpdates, watchForUpdates } from './net/updates'
+import { sayWhoIsHere, watchForDesktopUpdates, watchForUpdates } from './net/updates'
 import { warmEmoji } from './ui/emoji'
 import { clearLink, deriveRoom, readLink, readMessageLink, setLinkSecret } from './room'
 import { spaces } from './space/registry'
@@ -429,8 +429,6 @@ async function settle(): Promise<void> {
 }
 
 async function start(): Promise<void> {
-  // public/boot-move.js may be bringing the account over from the old home site: then it starts the page again.
-  await (window as Window & { nookMoving?: Promise<void> }).nookMoving
   if (window.location.hash.startsWith(DEVICE_LINK_PREFIX)) {
     const { linkFromAddress } = await import('./ui/link-device')
     bootDone()
@@ -447,6 +445,8 @@ async function start(): Promise<void> {
     const { welcome } = await import('./ui/welcome')
     bootDone()
     await welcome(mount, linked !== null)
+    // Signed in now: the service worker gives the kept page from here on, with no wait.
+    sayWhoIsHere()
   }
   void import('./ui/whats-new').then(({ whatsNewAfterStart }) => whatsNewAfterStart(fresh))
   bootStep(50, 'Opening your spaces')

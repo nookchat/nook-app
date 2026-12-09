@@ -163,6 +163,35 @@ function boardAssets() {
   }
 }
 
+/**
+ * Draws the page about Nook into index.html, with its stylesheet, so somebody not signed in sees it
+ * on the first paint (scripts/draw-landing.mjs, public/boot-landing.js). After Vite writes the page
+ * into the bundle, and before keepTheApp reads it from the disk.
+ */
+/** @returns {import('vite').Plugin} */
+function drawTheLanding() {
+  const EMPTY = '<div id="app"></div>'
+  return {
+    name: 'nook-draw-landing',
+    apply: 'build',
+    enforce: 'post',
+    async generateBundle(_, bundle) {
+      const page = bundle['index.html']
+      if (!page || page.type !== 'asset') throw new Error('There is no index.html to draw the landing into.')
+      const html = String(page.source)
+      if (!html.includes(EMPTY)) throw new Error(`index.html has no ${EMPTY} to draw the landing into.`)
+      const chunk = Object.values(bundle).find(
+        (file) => file.type === 'chunk' && file.moduleIds.some((id) => id.endsWith('/src/ui/landing.ts')),
+      )
+      const styles = [...(chunk?.viteMetadata?.importedCss ?? [])]
+      if (!styles.length) throw new Error('The landing has no stylesheet in the bundle.')
+      const { drawLanding } = await import('./scripts/draw-landing.mjs')
+      const links = styles.map((file) => `    <link rel="stylesheet" crossorigin data-nook-landing href="./${file}">\n`).join('')
+      page.source = html.replace(EMPTY, `<div id="app">${await drawLanding()}</div>`).replace('</head>', `${links}  </head>`)
+    },
+  }
+}
+
 /** The commit this is built from, for the About page. Vercel says it; a local build asks git. */
 function commit() {
   const sha = process.env.VERCEL_GIT_COMMIT_SHA
@@ -179,7 +208,7 @@ const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.ur
 export default defineConfig({
   // Relative, so the build works from any sub path on a static host.
   base: './',
-  plugins: [emojiArt(), boardAssets(), keepTheApp()],
+  plugins: [emojiArt(), boardAssets(), drawTheLanding(), keepTheApp()],
   define: {
     __NOOK_VERSION__: JSON.stringify(VERSION),
     __NOOK_COMMIT__: JSON.stringify(commit()),
@@ -187,8 +216,6 @@ export default defineConfig({
   server: {
     host: true,
     port: 5173,
-    // test/home-move.test.mjs opens the page under the new and the old home's names.
-    allowedHosts: ['www.nookchat.app', 'www.cathode.video'],
   },
   build: {
     target: 'es2022',

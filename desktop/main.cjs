@@ -31,6 +31,7 @@ const { editMenu } = require('./edit-menu.cjs')
 const { trayMenuItems, trayTooltip, withDot } = require('./tray.cjs')
 const { pickerBounds, restoreBounds, screenOf } = require('./placement.cjs')
 const { watchUpdates } = require('./updates.cjs')
+const { moveHome } = require('./move-home.cjs')
 const recordings = require('./recordings.cjs')
 const { youtubeAudio } = require('./youtube.cjs')
 
@@ -52,7 +53,7 @@ protocol.registerSchemesAsPrivileged([
   },
 ])
 
-const HOME = process.env.NOOK_URL || 'https://cathode.video/'
+const HOME = process.env.NOOK_URL || 'https://www.nookchat.app/'
 const ALLOWED = new Set(['media', 'display-capture', 'notifications', 'clipboard-sanitized-write', 'fullscreen'])
 
 let main = null
@@ -799,8 +800,10 @@ if (!app.requestSingleInstanceLock()) {
     else bringBack()
   })
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     setUpSession()
+    // The account kept under the old home, cathode.video, comes to this one first, once.
+    if (!process.env.NOOK_URL) await moveHome({ app, ses: session.defaultSession, home: HOME })
     createWindow()
     makeTray()
     updates = watchUpdates(tellUpdate)

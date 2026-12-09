@@ -78,7 +78,7 @@ const get = (id, range, { method = 'GET', origin } = {}) =>
       method,
       headers: { ...(range ? { range } : {}), ...(origin ? { origin } : {}) },
     }),
-    { isHome: (url) => url === 'https://cathode.video' },
+    { isHome: (url) => url === 'https://www.nookchat.app' },
   )
 
 /** Reads the whole joined file through the nook-rec:// answers, in odd steps. */
@@ -231,14 +231,14 @@ try {
   const whole = await get(clip.id)
   const wholeBody = Buffer.from(await whole.arrayBuffer())
   check('no range gets the whole file', whole.status === 200 && wholeBody.equals(fs.readFileSync(joined)))
-  const cors = await get(clip.id, 'bytes=0-9', { origin: 'https://cathode.video' })
+  const cors = await get(clip.id, 'bytes=0-9', { origin: 'https://www.nookchat.app' })
   check(
     'the home page may read it with fetch',
-    cors.headers.get('access-control-allow-origin') === 'https://cathode.video' && /Content-Range/.test(cors.headers.get('access-control-expose-headers')),
+    cors.headers.get('access-control-allow-origin') === 'https://www.nookchat.app' && /Content-Range/.test(cors.headers.get('access-control-expose-headers')),
   )
   const other = await get(clip.id, 'bytes=0-9', { origin: 'https://example.com' })
   check('another page may not', other.headers.get('access-control-allow-origin') === null)
-  const pre = await get(clip.id, null, { method: 'OPTIONS', origin: 'https://cathode.video' })
+  const pre = await get(clip.id, null, { method: 'OPTIONS', origin: 'https://www.nookchat.app' })
   check('OPTIONS answers 204 with the allowed headers', pre.status === 204 && pre.headers.get('access-control-allow-headers') === 'range')
   const thumb = await recordings.respond(new Request(`nook-rec://thumb/${clip.id}`))
   const thumbBody = Buffer.from(await thumb.arrayBuffer())

@@ -60,10 +60,8 @@ public class NookPhonePlugin extends Plugin {
     private static final int FIRST_NOTE = 1000;
     private static final int LARGEST_PICTURE_BYTES = 8 * 1024 * 1024;
 
-    /** The home site, and the old one, whose invite links open in the app. */
-    private static final Set<String> HOSTS = new HashSet<>(
-        Arrays.asList("nookchat.app", "www.nookchat.app", "cathode.video", "www.cathode.video")
-    );
+    /** The home site, whose invite links open in the app. */
+    private static final Set<String> HOSTS = new HashSet<>(Arrays.asList("nookchat.app", "www.nookchat.app"));
 
     private static NookPhonePlugin live;
 
