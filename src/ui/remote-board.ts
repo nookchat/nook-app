@@ -1,9 +1,9 @@
 import { spaces } from '../space/registry'
-import type { SpaceRuntime } from '../space/runtime'
+import { filesFor, type SpaceRuntime } from '../space/runtime'
 import { ROOMS_CHANGED } from '../store/notes'
 import { h } from './dom'
 import { icon } from './icons'
-import { CUSTOM, openSoundboard } from './soundboard'
+import { CUSTOM, decodeClip, openSoundboard } from './soundboard'
 import { toast } from './toast'
 
 /**
@@ -50,6 +50,27 @@ export function remoteBoard(): { el: HTMLElement; stop(): void } {
     requestAnimationFrame(draw)
   }
 
+  // Clips for a preview on this phone, decoded once for each space.
+  const clips = new WeakMap<SpaceRuntime, Map<string, Promise<AudioBuffer | null>>>()
+  const clipOf = (space: SpaceRuntime, id: string): Promise<AudioBuffer | null> => {
+    const mine = clips.get(space) ?? new Map<string, Promise<AudioBuffer | null>>()
+    clips.set(space, mine)
+    const had = mine.get(id)
+    if (had) return had
+    const board = space.chat.boardSounds().find((b) => CUSTOM + b.id === id)
+    if (!board) return Promise.resolve(null)
+    const work = filesFor(space)
+      .open(board.file)
+      .then((blob) => blob.arrayBuffer())
+      .then((bytes) => decodeClip(bytes))
+      .catch(() => {
+        mine.delete(id)
+        return null
+      })
+    mine.set(id, work)
+    return work
+  }
+
   const openFor = (space: SpaceRuntime, anchor: HTMLElement): void => {
     const chat = space.chat
     openSoundboard({
@@ -61,6 +82,7 @@ export function remoteBoard(): { el: HTMLElement; stop(): void } {
       groups: chat.boardGroups().map((g) => ({ id: g.id, label: g.label, emoji: g.emoji })),
       onManage: () => toast('Add sounds in Space settings.', 'info'),
       onAdd: () => toast('Add sounds in Space settings.', 'info'),
+      clip: (id) => clipOf(space, id),
     })
   }
 

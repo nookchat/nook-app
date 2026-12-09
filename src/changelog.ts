@@ -17,6 +17,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-09-5',
+    title: 'Hear a sound first',
+    items: [
+      'Hover a sound on the soundboard and press the small speaker to hear it yourself before you play it for everybody.',
+    ],
+  },
+  {
     id: '2026-12-09-4',
     title: 'Easier to read',
     items: [

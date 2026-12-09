@@ -187,15 +187,17 @@ function ready(): AudioContext | null {
   return ctx
 }
 
+function fadeOut(ctx: BaseAudioContext, bus: GainNode): void {
+  bus.gain.cancelScheduledValues(ctx.currentTime)
+  bus.gain.setValueAtTime(bus.gain.value, ctx.currentTime)
+  bus.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.03)
+  window.setTimeout(() => bus.disconnect(), 80)
+}
+
 /** A fresh path for one play of `id`. The last play of the same sound fades out at once. */
 function freshPlay(ctx: AudioContext, id: string, seconds: number): GainNode {
   const old = playing.get(id)
-  if (old) {
-    old.gain.cancelScheduledValues(ctx.currentTime)
-    old.gain.setValueAtTime(old.gain.value, ctx.currentTime)
-    old.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.03)
-    window.setTimeout(() => old.disconnect(), 80)
-  }
+  if (old) fadeOut(ctx, old)
   const bus = ctx.createGain()
   bus.connect(out(ctx))
   playing.set(id, bus)
@@ -266,6 +268,18 @@ export function playClip(id: string, buffer: AudioBuffer): number {
   return level.seconds
 }
 
+/** Stops the play of `id` at once, with a short fade so it does not click. */
+export function stopClip(id: string): void {
+  const ctx = sharedAudio()
+  const bus = playing.get(id)
+  if (!ctx || !bus) return
+  playing.delete(id)
+  fadeOut(ctx, bus)
+}
+
+/** The play id of a preview: one at a time, and only on this device. */
+const PREVIEW = 'preview'
+
 /** Decoded and measured, so a play has nothing left to do. */
 export async function decodeClip(bytes: ArrayBuffer): Promise<AudioBuffer> {
   const ctx = sharedAudio()
@@ -285,6 +299,8 @@ interface BoardOptions {
   onManage(): void
   /** Opens the Add sound modal directly. */
   onAdd(): void
+  /** The decoded clip of a sound, for a preview that only you hear. No preview without it. */
+  clip?(id: string): Promise<AudioBuffer | null>
 }
 
 let open: { close(): void; anchor: HTMLElement } | null = null
@@ -373,20 +389,71 @@ export function openSoundboard(options: BoardOptions): void {
   const groupIds = new Set(options.groups.map((g) => g.id))
   const groupOf = (sound: Sound): string => (groupIds.has(sound.group) ? sound.group : '')
 
-  const cell = (sound: Sound): HTMLElement =>
-    h(
+  // A preview plays here only: it goes to nobody and does not count against the hour.
+  const clip = soundsOn() ? options.clip : undefined
+  let previewing: { button: HTMLButtonElement; timer: number } | null = null
+  const showPreview = (button: HTMLButtonElement | null, on: boolean, label = ''): void => {
+    if (!button) return
+    button.classList.toggle('playing', on)
+    button.replaceChildren(icon(on ? 'stop' : 'volume-low', 14))
+    button.title = on ? 'Stop the preview' : `Hear ${label} first, only for you`
+    button.setAttribute('aria-label', on ? `Stop the preview of ${label}` : `Preview ${label}`)
+  }
+  const stopPreview = (): void => {
+    if (!previewing) return
+    window.clearTimeout(previewing.timer)
+    showPreview(previewing.button, false, previewing.button.dataset.label)
+    previewing = null
+    stopClip(PREVIEW)
+  }
+  const preview = async (sound: Sound, button: HTMLButtonElement): Promise<void> => {
+    const again = previewing?.button === button
+    stopPreview()
+    if (again || !clip) return
+    previewing = { button, timer: 0 }
+    showPreview(button, true, sound.label)
+    const buffer = await clip(sound.id)
+    if (previewing?.button !== button) return
+    const seconds = buffer ? playClip(PREVIEW, buffer) : 0
+    if (!seconds) {
+      stopPreview()
+      return
+    }
+    previewing.timer = window.setTimeout(() => {
+      if (previewing?.button !== button) return
+      previewing = null
+      showPreview(button, false, sound.label)
+    }, seconds * 1000)
+  }
+
+  const cell = (sound: Sound): HTMLElement => {
+    const play = h(
       'button',
       {
         class: 'sound-cell custom',
         title: `Play ${sound.label} for everybody in voice`,
         ariaLabel: `Play ${sound.label} for everybody`,
-        on: { click: () => options.onPick(sound.id) },
+        on: {
+          click: () => {
+            stopPreview()
+            options.onPick(sound.id)
+          },
+        },
       },
       [
         h('span', { class: 'sound-emoji', text: sound.emoji }),
         h('span', { class: 'sound-name', text: sound.label }),
       ],
     )
+    if (!clip) return h('div', { class: 'sound-slot' }, [play])
+    const listen: HTMLButtonElement = h('button', {
+      class: 'sound-preview',
+      on: { click: () => void preview(sound, listen) },
+    })
+    listen.dataset.label = sound.label
+    showPreview(listen, false, sound.label)
+    return h('div', { class: 'sound-slot' }, [play, listen])
+  }
 
   const loose = options.sounds.filter((sound) => !groupOf(sound))
   if (options.sounds.length === 0) {
@@ -451,6 +518,7 @@ export function openSoundboard(options: BoardOptions): void {
   function close(): void {
     if (open?.close !== close) return
     open = null
+    stopPreview()
     pop.remove()
     window.removeEventListener('keydown', onKey, true)
     window.removeEventListener('pointerdown', onDown, true)

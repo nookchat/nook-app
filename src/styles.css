@@ -7854,6 +7854,55 @@ input[type="text"].gif-search {
   border-color: var(--border-strong);
 }
 
+/* A sound and its preview button, which shows on hover in the top corner. */
+.sound-slot {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.sound-preview {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.sound-preview:hover {
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.sound-slot:hover .sound-preview,
+.sound-preview:focus-visible,
+.sound-preview.playing {
+  opacity: 1;
+}
+
+.sound-preview.playing {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+/* No hover on a touch screen, so the button is always there. */
+@media (hover: none) {
+  .sound-preview {
+    opacity: 1;
+  }
+}
+
 .sound-cell:active {
   transform: var(--press);
 }

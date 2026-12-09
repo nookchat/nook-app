@@ -1336,6 +1336,7 @@ export class SpaceView {
       groups: this.allGroups(),
       onManage: () => void this.openSpaceSettings('soundboard'),
       onAdd: () => void this.addSound(),
+      clip: (id) => this.clip(id),
     })
   }
 
@@ -1357,6 +1358,7 @@ export class SpaceView {
       groups: this.allGroups(),
       onManage: () => void this.openSpaceSettings('soundboard'),
       onAdd: () => void this.addSound(),
+      clip: (id) => this.clip(id),
     })
   }
 

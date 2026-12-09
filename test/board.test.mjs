@@ -426,6 +426,39 @@ try {
     await alice.$eval('.sound-pop', () => true).catch(() => false),
   )
 
+  // A preview: hover a sound and a small button plays it only for you.
+  const sentBefore = await alice.evaluate(() => localStorage.getItem('nook:board-sent'))
+  await alice.mouse.move(0, 0)
+  await alice.waitForTimeout(300)
+  const hiddenFirst = await alice.$eval('button[aria-label="Preview Honk"]', (el) => getComputedStyle(el).opacity)
+  await alice.hover('button[aria-label="Play Honk for everybody"]')
+  const shownOnHover = await alice
+    .waitForFunction(() => getComputedStyle(document.querySelector('button[aria-label="Preview Honk"]')).opacity === '1', null, { timeout: 3000 })
+    .then(() => true)
+    .catch(() => false)
+  check('hovering a sound shows a preview button on it', hiddenFirst === '0' && shownOnHover, `opacity ${hiddenFirst} at first`)
+  await alice.click('button[aria-label="Preview Honk"]')
+  const previewing = await alice
+    .waitForSelector('.sound-preview.playing[aria-label="Stop the preview of Honk"]', { timeout: 5000 })
+    .then(() => true)
+    .catch(() => false)
+  check('a click on it plays the sound here, and the button can stop it', previewing)
+  await alice.click('.sound-preview.playing')
+  check('a second click stops it', !(await alice.$('.sound-preview.playing')))
+  await alice.click('button[aria-label="Preview Honk"]')
+  const previewHeard = await bob
+    .waitForFunction(() => !!document.querySelector('.voice-member.sounding'), null, { timeout: 3000 })
+    .then(() => true)
+    .catch(() => false)
+  check('nobody else hears a preview', !previewHeard)
+  check('and no ring goes round your own face', !(await alice.$('.voice-member.sounding')))
+  check('a preview does not count against the hour', (await alice.evaluate(() => localStorage.getItem('nook:board-sent'))) === sentBefore)
+  const ends = await alice
+    .waitForFunction(() => !document.querySelector('.sound-preview.playing'), null, { timeout: 15_000 })
+    .then(() => true)
+    .catch(() => false)
+  check('the button goes back when the sound ends', ends)
+
   await alice.click('button[aria-label="Play Honk for everybody"]', { button: 'right' })
   await alice.click('.menu-item:has-text("Change the name or emoji")')
   await alice.waitForSelector('.ask-modal .sound-face')
