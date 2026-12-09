@@ -73,7 +73,9 @@ try {
   await surface.hover()
   check('the picture is at actual size, with the zoom buttons', (await surface.getAttribute('data-mode')) === 'actual' && (await surface.locator('.zoom-label').isVisible()))
   check('and no other way to fit it', (await surface.locator('button[title*="(Z)"]').count()) === 0)
-  check('your own screen has no tag over it', !(await alice.locator('.stage-tile .stage-tag:not(.hidden)').count()))
+  // Your own screen's tag says what goes out to the others, not whose it is.
+  const ownTag = (await alice.locator('.stage-tile .stage-tag:not(.hidden)').first().textContent().catch(() => '')) ?? ''
+  check('your own screen says what goes out', ownTag.startsWith('You'), ownTag)
   const label = () => surface.locator('.zoom-label').textContent()
   await alice.waitForTimeout(150)
   const before = await label()
@@ -89,9 +91,11 @@ try {
   await surface.locator('button[aria-label="Zoom out"]').click()
   await alice.waitForTimeout(150)
   check('Zoom out zooms out', parseInt(await label()) < parseInt(high), `${high} -> ${await label()}`)
-  await surface.locator('button:has-text("Reset")').click()
+  // No Reset button: a double click on the picture puts the zoom back.
+  const picture = await surface.boundingBox()
+  await alice.mouse.dblclick(picture.x + picture.width / 2, picture.y + picture.height / 3)
   await alice.waitForTimeout(150)
-  check('Reset goes back', (await label()) === before, `${await label()}`)
+  check('a double click on the picture goes back', (await label()) === before, `${await label()}`)
   await surface.locator('button[aria-label="Full window (W)"]').click()
   const covers = await surface.evaluate((el) => {
     const box = el.getBoundingClientRect()

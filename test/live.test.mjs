@@ -185,45 +185,28 @@ try {
     `${aliceSees ?? 'nothing'} | ${bobSees ?? 'nothing'}`,
   )
 
-  // Both are still in the lounge from sharing.
-  const menuFor = async (page, who) => {
-    const row = page.locator('.rail-person.has-menu', { hasText: who })
-    if ((await row.count()) === 0) return []
-    await row.first().click()
-    await page.waitForSelector('.menu', { timeout: 5000 })
-    // Headings too: Move to is a heading, with a voice channel under it for each place to go.
-    const items = await page.$$eval('.menu-item, .menu-heading', (els) =>
-      els.map((e) => e.textContent.trim().split('\n')[0]),
-    )
-    await page.keyboard.press('Escape')
-    return items
-  }
-
+  // Both are still in the lounge from sharing. People are dragged into voice: Move to is not
+  // in a person's menu any more.
   await alice.click('button[title="Make a voice channel"]')
   await answer(alice, 'war-room')
-  await alice.getByRole('button', { name: 'war-room' }).first().click()
   await alice.waitForTimeout(1500)
 
-  const canMove = await poll(
-    async () => {
-      const items = await menuFor(alice, 'Bob')
-      return items.includes('Move to') && items.some((t) => t.startsWith('war-room')) ? items : null
-    },
-    20_000,
-  )
-  check('an admin can move people to a voice channel', !!canMove, (canMove ?? []).join(' | '))
+  const memberIn = (page, who) => page.locator('.voice-channel .voice-member', { hasText: who }).first()
+  const canMove = await poll(async () => (await memberIn(alice, 'Bob').getAttribute('draggable').catch(() => null)) === 'true', 20_000)
+  check('an admin can drag people to another voice channel', canMove)
 
-  const bobOffered = await menuFor(bob, 'Alice')
+  const bobCan = await memberIn(bob, 'Alice').getAttribute('draggable').catch(() => null)
+  await bob.locator('.rail-person.has-menu', { hasText: 'Alice' }).first().click({ button: 'right' })
+  await bob.waitForSelector('.menu', { timeout: 5000 })
+  const bobOffered = await bob.$$eval('.menu-item, .menu-heading', (els) => els.map((e) => e.textContent.trim().split('\n')[0]))
+  await bob.keyboard.press('Escape')
   check(
     'a member is never offered it',
-    !bobOffered.some((t) => t.startsWith('Move to')) && !bobOffered.some((t) => t.includes('admin')),
-    bobOffered.join(' | ') || 'nothing',
+    bobCan !== 'true' && !bobOffered.some((t) => t.startsWith('Move to')) && !bobOffered.some((t) => t.includes('admin')),
+    `${bobCan} | ${bobOffered.join(' | ') || 'nothing'}`,
   )
 
-  const bobRow = alice.locator('.rail-person', { hasText: 'Bob' })
-  await bobRow.first().click()
-  await alice.waitForSelector('.menu', { timeout: 5000 })
-  await alice.click('.menu-item:has-text("war-room")')
+  await memberIn(alice, 'Bob').dragTo(alice.locator('.voice-channel', { has: alice.locator('.voice-head', { hasText: 'war-room' }) }).first())
 
   const moved = await poll(
     async () => {
