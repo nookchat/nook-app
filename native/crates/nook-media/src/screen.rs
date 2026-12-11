@@ -31,11 +31,6 @@ use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{PeerConnection, PeerConnectionEventHandler, RTCIceCandidateInit, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription};
 use webrtc::rtp_transceiver::RtpSender;
-use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
-use windows_capture::frame::Frame as CapturedFrame;
-use windows_capture::graphics_capture_api::InternalCaptureControl;
-use windows_capture::graphics_capture_picker::GraphicsCapturePicker;
-use windows_capture::settings::{ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings};
 
 use crate::audio::{self, Decoder};
 use crate::link::{self, Ice};
@@ -296,22 +291,24 @@ struct Host {
     preview: Arc<Mutex<Option<Picture>>>,
 }
 
-struct Grabber {
-    stop: Arc<AtomicBool>,
+/// Turns captured pictures into what is sent: smaller, then H.264, and a preview now and then.
+/// The same on every system; only where the pictures come from differs.
+pub(crate) struct Feeder {
+    pub(crate) stop: Arc<AtomicBool>,
     encoder: openh264::encoder::Encoder,
     units: broadcast::Sender<(Bytes, Duration)>,
     want_key: Arc<AtomicBool>,
     last: Option<Instant>,
-    flat: Vec<u8>,
     small: Vec<u8>,
     preview: Arc<Mutex<Option<Picture>>>,
     preview_at: Instant,
 }
 
-type GrabberFlags = (broadcast::Sender<(Bytes, Duration)>, Arc<AtomicBool>, Arc<Mutex<Option<Picture>>>, Arc<AtomicBool>);
+pub(crate) type GrabberFlags = (broadcast::Sender<(Bytes, Duration)>, Arc<AtomicBool>, Arc<Mutex<Option<Picture>>>, Arc<AtomicBool>);
 
 /// Halves the picture (by whole steps) until it is no wider than the most.
-fn shrink(bgra: &[u8], w: usize, h: usize, out: &mut Vec<u8>) -> (usize, usize) {
+/// `stride` is the bytes in one row of the source, which can be more than its width.
+fn shrink(bgra: &[u8], w: usize, h: usize, stride: usize, out: &mut Vec<u8>) -> (usize, usize) {
     let mut step = 1;
     while w / step > MOST_WIDTH {
         step += 1;
@@ -320,7 +317,7 @@ fn shrink(bgra: &[u8], w: usize, h: usize, out: &mut Vec<u8>) -> (usize, usize) 
     let (nw, nh) = ((w / step) & !1, (h / step) & !1);
     out.resize(nw * nh * 4, 0);
     for y in 0..nh {
-        let src_row = y * step * w * 4;
+        let src_row = y * step * stride;
         let dst_row = y * nw * 4;
         for x in 0..nw {
             let s = src_row + x * step * 4;
@@ -331,34 +328,14 @@ fn shrink(bgra: &[u8], w: usize, h: usize, out: &mut Vec<u8>) -> (usize, usize) 
     (nw, nh)
 }
 
-/// Captures one screen or window until told to stop, on the thread it was picked on.
-fn capture<T: TryInto<windows_capture::settings::GraphicsCaptureItemType>>(item: T, flags: GrabberFlags) {
-    let settings = Settings::new(
-        item,
-        CursorCaptureSettings::WithCursor,
-        DrawBorderSettings::WithoutBorder,
-        SecondaryWindowSettings::Default,
-        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(16)),
-        DirtyRegionSettings::Default,
-        ColorFormat::Bgra8,
-        flags,
-    );
-    if let Err(e) = Grabber::start(settings) {
-        log::warn!("screen: the capture stopped: {e}");
-    }
-}
-
 /// A number for a new picture, so the window knows it changed.
 pub(crate) fn next_seq() -> u64 {
     FRAME_SEQ.fetch_add(1, Ordering::SeqCst)
 }
 
-impl GraphicsCaptureApiHandler for Grabber {
-    type Flags = GrabberFlags;
-    type Error = anyhow::Error;
-
-    fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        let (units, want_key, preview, stop) = ctx.flags;
+impl Feeder {
+    pub(crate) fn new(flags: GrabberFlags) -> anyhow::Result<Self> {
+        let (units, want_key, preview, stop) = flags;
         let config = EncoderConfig::new()
             .bitrate(BitRate::from_bps(BITRATE))
             .max_frame_rate(FrameRate::from_hz(FRAME_RATE))
@@ -366,26 +343,28 @@ impl GraphicsCaptureApiHandler for Grabber {
             .rate_control_mode(RateControlMode::Bitrate)
             .skip_frames(true);
         let encoder = openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config)?;
-        Ok(Self { stop, encoder, units, want_key, last: None, flat: Vec::new(), small: Vec::new(), preview, preview_at: Instant::now() - Duration::from_secs(1) })
+        Ok(Self { stop, encoder, units, want_key, last: None, small: Vec::new(), preview, preview_at: Instant::now() - Duration::from_secs(1) })
     }
 
-    fn on_frame_arrived(&mut self, frame: &mut CapturedFrame, control: InternalCaptureControl) -> Result<(), Self::Error> {
-        if self.stop.load(Ordering::SeqCst) {
-            control.stop();
-            return Ok(());
-        }
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// Whether a picture now would be sent: false while it is too soon after the last.
+    pub(crate) fn due(&self) -> bool {
+        !self.last.is_some_and(|l| l.elapsed() < Duration::from_secs_f32(1.0 / FRAME_RATE))
+    }
+
+    /// One captured picture, BGRA, `stride` bytes a row.
+    pub(crate) fn feed(&mut self, bgra: &[u8], w: usize, h: usize, stride: usize) -> anyhow::Result<()> {
         let now = Instant::now();
-        if self.last.is_some_and(|l| now - l < Duration::from_secs_f32(1.0 / FRAME_RATE)) {
+        if !self.due() {
             return Ok(());
         }
         let since = self.last.map(|l| now - l).unwrap_or(Duration::from_millis(33));
         self.last = Some(now);
-        let (w, h) = (frame.width() as usize, frame.height() as usize);
         *CAPTURED.lock() = (w as u32, h as u32);
-        let mut buffer = frame.buffer()?;
-        let _ = &mut buffer;
-        let raw = buffer.as_nopadding_buffer(&mut self.flat);
-        let (nw, nh) = shrink(raw, w, h, &mut self.small);
+        let (nw, nh) = shrink(bgra, w, h, stride, &mut self.small);
         if nw < 16 || nh < 16 {
             return Ok(());
         }
@@ -409,9 +388,120 @@ impl GraphicsCaptureApiHandler for Grabber {
         }
         Ok(())
     }
+}
 
-    fn on_closed(&mut self) -> Result<(), Self::Error> {
-        Ok(())
+#[cfg(windows)]
+mod grab {
+    use std::time::Duration;
+
+    use windows_capture::capture::{Context, GraphicsCaptureApiHandler};
+    use windows_capture::frame::Frame as CapturedFrame;
+    use windows_capture::graphics_capture_api::InternalCaptureControl;
+    use windows_capture::graphics_capture_picker::GraphicsCapturePicker;
+    use windows_capture::settings::{ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings};
+
+    use super::{Feeder, GrabberFlags};
+    use crate::sources::Target;
+
+    struct Grabber {
+        feeder: Feeder,
+        flat: Vec<u8>,
+    }
+
+    /// Captures one screen or window until told to stop, on the thread it was picked on.
+    fn capture<T: TryInto<windows_capture::settings::GraphicsCaptureItemType>>(item: T, flags: GrabberFlags) {
+        let settings = Settings::new(
+            item,
+            CursorCaptureSettings::WithCursor,
+            DrawBorderSettings::WithoutBorder,
+            SecondaryWindowSettings::Default,
+            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(16)),
+            DirtyRegionSettings::Default,
+            ColorFormat::Bgra8,
+            flags,
+        );
+        if let Err(e) = Grabber::start(settings) {
+            log::warn!("screen: the capture stopped: {e}");
+        }
+    }
+
+    impl GraphicsCaptureApiHandler for Grabber {
+        type Flags = GrabberFlags;
+        type Error = anyhow::Error;
+
+        fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+            Ok(Self { feeder: Feeder::new(ctx.flags)?, flat: Vec::new() })
+        }
+
+        fn on_frame_arrived(&mut self, frame: &mut CapturedFrame, control: InternalCaptureControl) -> Result<(), Self::Error> {
+            if self.feeder.stopped() {
+                control.stop();
+                return Ok(());
+            }
+            if !self.feeder.due() {
+                return Ok(());
+            }
+            let (w, h) = (frame.width() as usize, frame.height() as usize);
+            let buffer = frame.buffer()?;
+            let raw = buffer.as_nopadding_buffer(&mut self.flat);
+            self.feeder.feed(raw, w, h, w * 4)
+        }
+
+        fn on_closed(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+
+    /// Runs on its own thread: says through `told` whether it started, then captures until stopped.
+    pub(super) fn run(target: Option<Target>, flags: GrabberFlags, told: std::sync::mpsc::Sender<Result<bool, String>>) {
+        let target = if std::env::var("NOOK_TEST_SHARE_PRIMARY").is_ok() {
+            match windows_capture::monitor::Monitor::primary() {
+                Ok(m) => Some(Target::Screen(m.as_raw_hmonitor() as isize)),
+                Err(_) => {
+                    let _ = told.send(Err("No screen.".into()));
+                    return;
+                }
+            }
+        } else {
+            target
+        };
+        match target {
+            Some(Target::Screen(handle)) => {
+                let _ = told.send(Ok(true));
+                capture(windows_capture::monitor::Monitor::from_raw_hmonitor(handle as _), flags);
+            }
+            Some(Target::Window(handle)) => {
+                let window = windows_capture::window::Window::from_raw_hwnd(handle as _);
+                if !window.is_valid() {
+                    let _ = told.send(Err("That window has closed.".into()));
+                    return;
+                }
+                let _ = told.send(Ok(true));
+                capture(window, flags);
+            }
+            None => {
+                let picked = match GraphicsCapturePicker::pick_item() {
+                    Ok(Some(item)) => item,
+                    Ok(None) => {
+                        let _ = told.send(Ok(false));
+                        return;
+                    }
+                    Err(e) => {
+                        let _ = told.send(Err(format!("The screen picker did not open: {e}")));
+                        return;
+                    }
+                };
+                let _ = told.send(Ok(true));
+                capture(picked, flags);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod grab {
+    pub(super) fn run(_: Option<crate::sources::Target>, _: super::GrabberFlags, told: std::sync::mpsc::Sender<Result<bool, String>>) {
+        let _ = told.send(Err("Sharing your screen is not in this app yet.".into()));
     }
 }
 
@@ -572,50 +662,7 @@ impl Screens {
         // The picked item stays on the thread that picked it: the capture runs there too.
         std::thread::Builder::new()
             .name("nook-screen".into())
-            .spawn(move || {
-                use crate::sources::Target;
-                let target = if std::env::var("NOOK_TEST_SHARE_PRIMARY").is_ok() {
-                    match windows_capture::monitor::Monitor::primary() {
-                        Ok(m) => Some(Target::Screen(m.as_raw_hmonitor() as isize)),
-                        Err(_) => {
-                            let _ = told.send(Err("No screen.".into()));
-                            return;
-                        }
-                    }
-                } else {
-                    target
-                };
-                match target {
-                    Some(Target::Screen(handle)) => {
-                        let _ = told.send(Ok(true));
-                        capture(windows_capture::monitor::Monitor::from_raw_hmonitor(handle as _), flags);
-                    }
-                    Some(Target::Window(handle)) => {
-                        let window = windows_capture::window::Window::from_raw_hwnd(handle as _);
-                        if !window.is_valid() {
-                            let _ = told.send(Err("That window has closed.".into()));
-                            return;
-                        }
-                        let _ = told.send(Ok(true));
-                        capture(window, flags);
-                    }
-                    None => {
-                        let picked = match GraphicsCapturePicker::pick_item() {
-                            Ok(Some(item)) => item,
-                            Ok(None) => {
-                                let _ = told.send(Ok(false));
-                                return;
-                            }
-                            Err(e) => {
-                                let _ = told.send(Err(format!("The screen picker did not open: {e}")));
-                                return;
-                            }
-                        };
-                        let _ = told.send(Ok(true));
-                        capture(picked, flags);
-                    }
-                }
-            })
+            .spawn(move || grab::run(target, flags, told))
             .map_err(|e| e.to_string())?;
         if !answer.recv().map_err(|_| "The screen picker went away.".to_string())?? {
             return Ok(false);

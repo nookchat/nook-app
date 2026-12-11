@@ -525,6 +525,7 @@ mod tests {
         assert!(longest_clip(max) > 600);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_grey_picture_is_grey_in_nv12() {
         let bgra = vec![128u8; 8 * 4 * 4];

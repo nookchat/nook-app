@@ -120,9 +120,29 @@ pub fn blocked_by_windows() -> bool {
     false
 }
 
-/// Opens Windows' notification settings.
+/// Opens the system's notification settings.
 pub fn open_windows_settings() {
+    #[cfg(windows)]
     let _ = std::process::Command::new("explorer.exe").arg("ms-settings:notifications").spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension").spawn();
+}
+
+/// Words put safely in an AppleScript string.
+#[cfg(any(target_os = "macos", test))]
+fn applescript_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' | '\r' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // ---- What came in ----
@@ -236,6 +256,27 @@ pub fn show(title: String, words: String, target: Option<Target>) {
             log::warn!("notify: {err}");
         }
     });
-    #[cfg(not(windows))]
+    // A Mac shows it through AppleScript: no click back to Nook, but the words get there.
+    #[cfg(target_os = "macos")]
+    std::thread::spawn(move || {
+        let _ = target;
+        let words: String = words.chars().take(240).collect();
+        let script = format!("display notification {} with title {}", applescript_string(&words), applescript_string(&title));
+        if let Err(err) = std::process::Command::new("osascript").arg("-e").arg(script).output() {
+            log::warn!("notify: {err}");
+        }
+    });
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (title, words, target);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::applescript_string;
+
+    #[test]
+    fn words_cannot_break_out_of_the_applescript_string() {
+        assert_eq!(applescript_string(r#"say "hi" \ bye"#), r#""say \"hi\" \\ bye""#);
+        assert_eq!(applescript_string("two\nlines\u{7}"), "\"two lines\"");
+    }
 }

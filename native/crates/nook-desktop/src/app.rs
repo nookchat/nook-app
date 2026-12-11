@@ -18,17 +18,27 @@ use nook_core::space::{OpenSpace, Space};
 use crate::theme::{theme, SANS};
 use crate::widgets::input::{InputEvent, TextInput};
 
-gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice, Search]);
+gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice, Search, Quit]);
 
 /// The shortcuts the web app has, with its keys: they work anywhere in the window, even while
-/// typing, since each needs Ctrl.
+/// typing, since each needs Ctrl (Command on a Mac).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        gpui::KeyBinding::new("ctrl-shift-m", ToggleMute, None),
-        gpui::KeyBinding::new("ctrl-shift-d", ToggleDeafen, None),
-        gpui::KeyBinding::new("ctrl-shift-s", ToggleShare, None),
-        gpui::KeyBinding::new("ctrl-k", Search, None),
+        gpui::KeyBinding::new("secondary-shift-m", ToggleMute, None),
+        gpui::KeyBinding::new("secondary-shift-d", ToggleDeafen, None),
+        gpui::KeyBinding::new("secondary-shift-s", ToggleShare, None),
+        gpui::KeyBinding::new("secondary-k", Search, None),
     ]);
+    // A Mac app quits from its menu, or with Command-Q.
+    #[cfg(target_os = "macos")]
+    {
+        cx.bind_keys([gpui::KeyBinding::new("cmd-q", Quit, None)]);
+        cx.on_action(|_: &Quit, cx| {
+            nook_core::registry::stop_all();
+            cx.quit();
+        });
+        cx.set_menus([gpui::Menu { name: "Nook".into(), items: vec![gpui::MenuItem::action("Quit Nook", Quit)], disabled: false }]);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

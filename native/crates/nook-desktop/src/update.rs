@@ -3,6 +3,9 @@
 //! checked against the sums, and put in place of the running exe: Windows lets a running exe be
 //! renamed, so the old one steps aside as nook.exe.old and goes at the next start. The new one
 //! runs from the next start, or at once from "Restart".
+//!
+//! On a Mac the release carries the whole app as Nook-Native-mac.zip, and the new Nook.app takes
+//! the place of the old one the same way: the old steps aside as Nook.app.old.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,7 +17,10 @@ use sha2::{Digest, Sha256};
 const LATEST: &str = "https://api.github.com/repos/nookchat/nook-app/releases/latest";
 /// The page a person goes to when the exe cannot be swapped here.
 pub const RELEASES: &str = "https://github.com/nookchat/nook-app/releases/latest";
+#[cfg(not(target_os = "macos"))]
 const ASSET: &str = "Nook-Native-x64.exe";
+#[cfg(target_os = "macos")]
+const ASSET: &str = "Nook-Native-mac.zip";
 const SUMS: &str = "SHA256SUMS.txt";
 /// The first look is soon after start, then every few hours.
 const FIRST_LOOK: Duration = Duration::from_secs(20);
@@ -43,7 +49,11 @@ pub fn current() -> &'static str {
 /// Starts looking. A build from source (debug, or from the target folder) never swaps itself.
 pub fn start() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let _ = std::fs::remove_file(old_path(&exe));
+    let Some(exe) = installed(&exe) else {
+        log::info!("update: not in an app bundle, so no updates");
+        return;
+    };
+    remove_old(&exe);
     if cfg!(debug_assertions) || exe.components().any(|c| c.as_os_str() == "target") {
         log::info!("update: a build from source, so no updates");
         return;
@@ -61,8 +71,36 @@ pub fn start() {
     });
 }
 
+/// What an update replaces: the exe, or on a Mac the Nook.app it runs in.
+#[cfg(not(target_os = "macos"))]
+fn installed(exe: &Path) -> Option<PathBuf> {
+    Some(exe.to_path_buf())
+}
+
+#[cfg(target_os = "macos")]
+fn installed(exe: &Path) -> Option<PathBuf> {
+    // Nook.app/Contents/MacOS/nook
+    let bundle = exe.parent()?.parent()?.parent()?;
+    (bundle.extension().is_some_and(|e| e == "app")).then(|| bundle.to_path_buf())
+}
+
+#[cfg(not(target_os = "macos"))]
 fn old_path(exe: &Path) -> PathBuf {
     exe.with_extension("exe.old")
+}
+
+#[cfg(target_os = "macos")]
+fn old_path(bundle: &Path) -> PathBuf {
+    bundle.with_extension("app.old")
+}
+
+fn remove_old(exe: &Path) {
+    let old = old_path(exe);
+    if old.is_dir() {
+        let _ = std::fs::remove_dir_all(&old);
+    } else {
+        let _ = std::fs::remove_file(&old);
+    }
 }
 
 /// `1.2.10` is newer than `1.2.9`. Anything after a dash is ignored.
@@ -116,7 +154,41 @@ async fn look(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The new Nook.app out of the zip beside the old, the old aside, the new in its place. `ditto`
+/// unpacks it as the Finder does, keeping its signature. Undone if a step fails.
+#[cfg(target_os = "macos")]
+fn swap(bundle: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let other = |e: String| std::io::Error::other(e);
+    let parent = bundle.parent().ok_or_else(|| other("the app is in no folder".into()))?;
+    let work = parent.join(".nook-update");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work)?;
+    let result = (|| {
+        let zip = work.join("nook.zip");
+        std::fs::write(&zip, bytes)?;
+        let out = std::process::Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(&zip).arg(&work).output()?;
+        if !out.status.success() {
+            return Err(other(format!("ditto: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        }
+        let fresh = work.join("Nook.app");
+        if !fresh.join("Contents").is_dir() {
+            return Err(other("the zip has no Nook.app".into()));
+        }
+        let old = old_path(bundle);
+        let _ = std::fs::remove_dir_all(&old);
+        std::fs::rename(bundle, &old)?;
+        if let Err(err) = std::fs::rename(&fresh, bundle) {
+            let _ = std::fs::rename(&old, bundle);
+            return Err(err);
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
 /// The new exe beside the old, the old aside, the new in its place. Undone if a step fails.
+#[cfg(not(target_os = "macos"))]
 fn swap(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let fresh = exe.with_extension("exe.new");
     let old = old_path(exe);
@@ -136,12 +208,16 @@ fn swap(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Starts the new version and closes this one.
 pub fn restart(cx: &mut gpui::App) {
-    if let Ok(exe) = std::env::current_exe() {
-        nook_core::registry::stop_all();
-        crate::tray::remove();
-        if std::process::Command::new(&exe).spawn().is_ok() {
-            cx.quit();
-        }
+    let Some(exe) = std::env::current_exe().ok().and_then(|e| installed(&e)) else { return };
+    nook_core::registry::stop_all();
+    crate::tray::remove();
+    // A Mac starts an app bundle through `open`; -n starts it though this one still runs.
+    #[cfg(target_os = "macos")]
+    let started = std::process::Command::new("/usr/bin/open").arg("-n").arg(&exe).spawn();
+    #[cfg(not(target_os = "macos"))]
+    let started = std::process::Command::new(&exe).spawn();
+    if started.is_ok() {
+        cx.quit();
     }
 }
 

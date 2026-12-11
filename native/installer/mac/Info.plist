@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Nook</string>
+  <key>CFBundleDisplayName</key>
+  <string>Nook</string>
+  <key>CFBundleIdentifier</key>
+  <string>app.nook.native</string>
+  <key>CFBundleExecutable</key>
+  <string>nook</string>
+  <key>CFBundleIconFile</key>
+  <string>nook</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.social-networking</string>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Nook uses the microphone for voice channels.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Nook uses the camera when you turn it on.</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>Nook shares your screen when you ask it to.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Nook asks Spotify which song it plays, to show it to the people in your spaces when you turn that on.</string>
+</dict>
+</plist>

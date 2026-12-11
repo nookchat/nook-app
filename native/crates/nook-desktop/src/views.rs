@@ -1207,8 +1207,19 @@ impl NookApp {
             .text_color(t.text_muted)
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(div().id("title-drag").absolute().inset_0().window_control_area(gpui::WindowControlArea::Drag))
-            .child(div().flex_1().min_w_0().flex().items_center().pl(px(12.)).child(app_mark(16.)))
+            .child({
+                let drag = div().id("title-drag").absolute().inset_0().window_control_area(gpui::WindowControlArea::Drag);
+                // A Mac zooms the window on a double click of its title bar, as the person set it to.
+                #[cfg(target_os = "macos")]
+                let drag = drag.on_click(|e, window, _| {
+                    if e.click_count() == 2 {
+                        window.titlebar_double_click();
+                    }
+                });
+                drag
+            })
+            // A Mac's own close, minimize and zoom buttons sit at the left, so the mark does not.
+            .child(div().flex_1().min_w_0().flex().items_center().pl(px(12.)).children((!cfg!(target_os = "macos")).then(|| app_mark(16.))))
             .child(
                 div()
                     .absolute()
@@ -1252,7 +1263,7 @@ impl NookApp {
                     )
                 }
             })
-            .child(
+            .children((!cfg!(target_os = "macos")).then(|| {
                 div()
                     .relative()
                     .h_full()
@@ -1271,8 +1282,8 @@ impl NookApp {
                         } else {
                             window.remove_window();
                         }
-                    })),
-            )
+                    }))
+            }))
             .into_any_element()
     }
 

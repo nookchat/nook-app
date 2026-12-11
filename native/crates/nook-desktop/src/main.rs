@@ -86,7 +86,12 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some("Nook".into()), appears_transparent: true, ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Nook".into()),
+                    appears_transparent: true,
+                    // A Mac's window buttons, in the middle of the 32 px title bar.
+                    traffic_light_position: Some(gpui::point(px(12.), px(10.))),
+                }),
                 window_min_size: Some(size(px(720.), px(480.))),
                 ..Default::default()
             },

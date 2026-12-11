@@ -6,7 +6,7 @@ name: checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-mac]
   pull_request:
   workflow_dispatch:
 
@@ -49,6 +49,45 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo check --locked --workspace
       - run: cargo test --locked -p nook-desktop -p nook-core --lib --bins
+
+  # The native app on a Mac: it builds, its tests pass, and it makes a Nook.app. Errors are
+  # also left as annotations, which show on the run's page without opening its log.
+  native-mac:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: |
+          set -o pipefail
+          cargo build --locked -p nook-desktop 2>&1 | tee ../build.log
+      - name: Test
+        run: |
+          set -o pipefail
+          cargo test --locked -p nook-desktop -p nook-core --lib --bins 2>&1 | tee ../build.log
+      - name: Nook.app
+        run: installer/mac/bundle.sh 0.0.0 target/debug/nook target/mac
+      - name: What failed
+        if: failure()
+        run: |
+          [ -f ../build.log ] || exit 0
+          python3 - <<'PY'
+          import re
+          text = open('../build.log', encoding='utf-8', errors='replace').read()
+          blocks = re.findall(r'^(?:error|thread .* panicked|---- ).*?(?=^\S|\Z)', text, re.M | re.S)
+          for b in blocks[:10]:
+              b = b.strip()[:3000].replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+              print('::error::' + b)
+          if not blocks:
+              tail = text[-3000:].replace('%', '%25').replace('\n', '%0A')
+              print('::error::' + tail)
+          PY
 
   test:
     if: false

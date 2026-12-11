@@ -66,20 +66,34 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", SelectDown, c),
         KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
         KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
-        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new("secondary-a", SelectAll, c),
         KeyBinding::new("home", Home, c),
         KeyBinding::new("end", End, c),
         KeyBinding::new("shift-home", SelectHome, c),
         KeyBinding::new("shift-end", SelectEnd, c),
-        KeyBinding::new("ctrl-v", Paste, c),
+        KeyBinding::new("secondary-v", Paste, c),
         KeyBinding::new("shift-insert", Paste, c),
-        KeyBinding::new("ctrl-c", Copy, c),
+        KeyBinding::new("secondary-c", Copy, c),
         KeyBinding::new("ctrl-insert", Copy, c),
-        KeyBinding::new("ctrl-x", Cut, c),
+        KeyBinding::new("secondary-x", Cut, c),
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("shift-enter", Newline, c),
         KeyBinding::new("escape", Escape, c),
         KeyBinding::new("tab", Tab, c),
+    ]);
+    // A Mac moves by words with option, and to the ends of a line with command.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("alt-left", WordLeft, c),
+        KeyBinding::new("alt-right", WordRight, c),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, c),
+        KeyBinding::new("alt-shift-right", SelectWordRight, c),
+        KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+        KeyBinding::new("alt-delete", DeleteWordRight, c),
+        KeyBinding::new("cmd-left", Home, c),
+        KeyBinding::new("cmd-right", End, c),
+        KeyBinding::new("cmd-shift-left", SelectHome, c),
+        KeyBinding::new("cmd-shift-right", SelectEnd, c),
     ]);
 }
 
