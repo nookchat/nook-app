@@ -27,7 +27,7 @@ pub fn cached(file_id: &str) -> Option<Arc<Vec<f32>>> {
 
 /// Decodes a WAV file to mono at 48kHz, levelled, at most ten seconds.
 pub fn decode(file_id: &str, bytes: &[u8]) -> Option<Arc<Vec<f32>>> {
-    let (rate, channels, samples) = read_wav(bytes).or_else(|| read_ogg_opus(bytes)).or_else(|| read_any(bytes))?;
+    let (rate, channels, samples) = read_sound(bytes, MOST_SECONDS + 1.0)?;
     let frames = samples.len() / channels.max(1);
     let most = (MOST_SECONDS * rate as f32) as usize;
     let mono: Vec<f32> = (0..frames.min(most)).map(|f| samples[f * channels..(f + 1) * channels].iter().sum::<f32>() / channels as f32).collect();
@@ -61,7 +61,17 @@ pub fn decode(file_id: &str, bytes: &[u8]) -> Option<Arc<Vec<f32>>> {
 
 /// Any sound file to mono at 48kHz, as it is: the app's own cues are mastered already.
 pub fn decode_plain(bytes: &[u8]) -> Option<Vec<f32>> {
-    let (rate, channels, samples) = read_wav(bytes).or_else(|| read_ogg_opus(bytes)).or_else(|| read_any(bytes))?;
+    decode_up_to(bytes, SOURCE_MOST_SECONDS)
+}
+
+/// Rate, channels and samples of any sound file this app reads, up to `most` seconds of it.
+fn read_sound(bytes: &[u8], most: f32) -> Option<(u32, usize, Vec<f32>)> {
+    read_wav(bytes).or_else(|| read_ogg_opus(bytes, most)).or_else(|| read_any(bytes, most))
+}
+
+/// Any sound file to mono at 48kHz, as it is, up to `most` seconds of it.
+pub fn decode_up_to(bytes: &[u8], most: f32) -> Option<Vec<f32>> {
+    let (rate, channels, samples) = read_sound(bytes, most)?;
     let frames = samples.len() / channels.max(1);
     let mono: Vec<f32> = (0..frames).map(|f| samples[f * channels..(f + 1) * channels].iter().sum::<f32>() / channels as f32).collect();
     if rate == RATE {
@@ -139,7 +149,7 @@ fn read_wav(b: &[u8]) -> Option<(u32, usize, Vec<f32>)> {
 }
 
 /// Opus in Ogg, as a browser records it: the pages read here, the packets decoded by libopus.
-fn read_ogg_opus(b: &[u8]) -> Option<(u32, usize, Vec<f32>)> {
+fn read_ogg_opus(b: &[u8], most: f32) -> Option<(u32, usize, Vec<f32>)> {
     if b.len() < 27 || &b[0..4] != b"OggS" {
         return None;
     }
@@ -187,7 +197,7 @@ fn read_ogg_opus(b: &[u8]) -> Option<(u32, usize, Vec<f32>)> {
         if n > 0 {
             out.extend_from_slice(&pcm[..n as usize]);
         }
-        if out.len() > (MOST_SECONDS as usize + 1) * RATE as usize {
+        if out.len() as f32 > most * RATE as f32 {
             break;
         }
     }
@@ -197,7 +207,7 @@ fn read_ogg_opus(b: &[u8]) -> Option<(u32, usize, Vec<f32>)> {
 }
 
 /// Any other sound file: MP3, OGG, FLAC, AAC or M4A, as older apps added them before they made WAVs.
-fn read_any(bytes: &[u8]) -> Option<(u32, usize, Vec<f32>)> {
+fn read_any(bytes: &[u8], most: f32) -> Option<(u32, usize, Vec<f32>)> {
     use symphonia::core::audio::SampleBuffer;
     use symphonia::core::codecs::DecoderOptions;
     use symphonia::core::formats::FormatOptions;
@@ -209,7 +219,33 @@ fn read_any(bytes: &[u8]) -> Option<(u32, usize, Vec<f32>)> {
     let probed = symphonia::default::get_probe().format(&Hint::new(), stream, &FormatOptions::default(), &MetadataOptions::default()).ok()?;
     let mut format = probed.format;
     // A video's first track is its picture: the sound is the first track something can decode.
-    let (track, mut decoder) = format.tracks().iter().find_map(|t| symphonia::default::get_codecs().make(&t.codec_params, &DecoderOptions::default()).ok().map(|d| (t.clone(), d)))?;
+    let found = format.tracks().iter().find_map(|t| symphonia::default::get_codecs().make(&t.codec_params, &DecoderOptions::default()).ok().map(|d| (t.clone(), d)));
+    let Some((track, mut decoder)) = found else {
+        // Opus in WebM, as Chrome records a voice message: symphonia reads the packets, libopus
+        // decodes them.
+        let opus = format.tracks().iter().find(|t| t.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_OPUS)?.id;
+        let mut err = 0;
+        let decoder = unsafe { unsafe_libopus::opus_decoder_create(RATE as i32, 1, &mut err) };
+        if decoder.is_null() || err != 0 {
+            return None;
+        }
+        let mut out: Vec<f32> = Vec::new();
+        let mut pcm = vec![0f32; 5760];
+        while let Ok(packet) = format.next_packet() {
+            if packet.track_id() != opus || packet.data.is_empty() {
+                continue;
+            }
+            let n = unsafe { unsafe_libopus::opus_decode_float(decoder, packet.data.as_ptr(), packet.data.len() as i32, pcm.as_mut_ptr(), pcm.len() as i32, 0) };
+            if n > 0 {
+                out.extend_from_slice(&pcm[..n as usize]);
+            }
+            if out.len() as f32 > most * RATE as f32 {
+                break;
+            }
+        }
+        unsafe { unsafe_libopus::opus_decoder_destroy(decoder) };
+        return (!out.is_empty()).then_some((RATE, 1, out));
+    };
     let mut rate = track.codec_params.sample_rate.unwrap_or(0);
     let mut channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(0);
     let mut out: Vec<f32> = Vec::new();
@@ -224,8 +260,8 @@ fn read_any(bytes: &[u8]) -> Option<(u32, usize, Vec<f32>)> {
         let mut buf = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         buf.copy_interleaved_ref(decoded);
         out.extend_from_slice(buf.samples());
-        // Enough for the ten seconds that play, and a little over.
-        if rate > 0 && channels > 0 && out.len() / channels > (MOST_SECONDS as usize + 1) * rate as usize {
+        // Enough of it, and no more.
+        if rate > 0 && channels > 0 && (out.len() / channels) as f32 > most * rate as f32 {
             break;
         }
     }

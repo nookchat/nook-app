@@ -10,3 +10,4 @@ pub mod video;
 pub mod screen;
 pub mod sources;
 pub mod voice;
+pub mod voice_note;

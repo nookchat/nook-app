@@ -219,7 +219,7 @@ impl NookApp {
                 .border_color(if focused { t.accent } else { t.surface_2 })
                 .children(above.map(|a| div().pl(px(10.)).pr(px(6.)).pt(px(4.)).child(a)))
                 .when(!self.outbox.is_empty() || self.uploading > 0, |d| d.child(self.render_outbox(cx)))
-                .child(
+                .child(if let Some(bar) = self.render_voice_bar(cx) { bar } else {
                     div()
                         .flex()
                         .items_end()
@@ -268,9 +268,10 @@ impl NookApp {
                                 }))
                                 .into_any_element()
                         } else {
-                            tool("mic", "mic", 20.).on_click(cx.listener(|this, _, _, cx| this.say("Voice notes are coming to the desktop app soon.", cx))).into_any_element()
-                        }),
-                ),
+                            tool("mic", "mic", 20.).on_click(cx.listener(|this, _, _, cx| this.start_voice_note(cx))).into_any_element()
+                        })
+                        .into_any_element()
+                }),
         )
     }
 
@@ -376,6 +377,10 @@ impl NookApp {
                 body = body.child(tiles);
             }
             for file in m.files.iter().filter(|f| !f.is_image() && !f.is_video()) {
+                if f_is_voice(file) {
+                    body = body.child(self.render_voice_card(&row.server, &row.room, file, cx));
+                    continue;
+                }
                 let (server, room, f) = (row.server.clone(), row.room.clone(), file.clone());
                 body = body.child(
                     div()
@@ -1167,4 +1172,9 @@ fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
         _ => (name.to_string(), String::new()),
     };
     (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// A voice message, as the apps name them, rather than any other sound file.
+fn f_is_voice(f: &nook_core::clean::Attachment) -> bool {
+    f.mime.starts_with("audio/") && nook_media::voice_note::is_voice_message(&f.name)
 }

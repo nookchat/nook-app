@@ -31,6 +31,7 @@ mod tray;
 mod update;
 mod viewer;
 mod views;
+mod voice_notes;
 mod widgets;
 
 use std::borrow::Cow;

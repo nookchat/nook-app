@@ -101,6 +101,7 @@ pub struct NookApp {
     pub space_settings: Option<crate::space_settings::SpaceSettings>,
     /// Somebody ringing, with the ringtone playing.
     pub ring: Option<crate::calls::Ring>,
+    pub voice_notes: crate::voice_notes::VoiceNotes,
     pub wave_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub overview_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub note_editor: Entity<TextInput>,
@@ -450,6 +451,7 @@ impl NookApp {
             status_menu: None,
             space_settings: None,
             ring: None,
+            voice_notes: Default::default(),
             wave_bounds: None,
             overview_bounds: None,
             note_editor,
