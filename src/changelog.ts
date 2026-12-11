@@ -17,6 +17,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-11-2',
+    title: 'More in the small Windows app',
+    items: [
+      'Pictures and videos open right in the app, with zoom, and GIFs play in the chat.',
+      'Sounds, the soundboard and notifications are there too.',
+      'See how a shared screen is coming through, and zoom, focus or watch it full screen.',
+    ],
+  },
+  {
     id: '2026-12-11',
     title: 'An equalizer for every voice',
     items: [

@@ -1,7 +1,7 @@
 {
   "name": "nook",
   "private": true,
-  "version": "0.3.28",
+  "version": "0.3.29",
   "type": "module",
   "description": "Screen share, voice and chat. Peer to peer, or on a Nook server you run.",
   "scripts": {

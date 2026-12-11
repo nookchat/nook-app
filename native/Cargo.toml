@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/nook-core", "crates/nook-desktop", "crates/nook-media"]
 
 [workspace.package]
-version = "0.3.28"
+version = "0.3.29"
 edition = "2021"
 license = "UNLICENSED"
 
