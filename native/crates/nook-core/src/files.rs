@@ -198,3 +198,104 @@ mod tests {
         assert_eq!(open_sealed(&text, &whole, 1000, None).unwrap(), plain);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Sending: as the web app does it (src/net/files.ts). A new key for each file, the file sealed
+// piece by piece, the sealed bytes to the server, which names them by their hash.
+
+/// Plain bytes in each sealed piece.
+pub const CHUNK_BYTES: u32 = 256 * 1024;
+/// Sending gives up after this long.
+const SEND_MS: u64 = 15 * 60 * 1000;
+
+/// Each piece: a fresh IV, then the piece sealed with its place bound in.
+pub fn seal_pieces(key: &[u8; 32], plain: &[u8]) -> Vec<u8> {
+    use rand::RngCore;
+    let cipher = Aes256Gcm::new_from_slice(key).expect("a 32 byte key");
+    let chunk = CHUNK_BYTES as usize;
+    let count = plain.len().div_ceil(chunk).max(1);
+    let mut out = Vec::with_capacity(plain.len() + count * (IV_BYTES + TAG_BYTES));
+    for i in 0..count {
+        let piece = &plain[(i * chunk).min(plain.len())..((i + 1) * chunk).min(plain.len())];
+        let mut iv = [0u8; IV_BYTES];
+        rand::thread_rng().fill_bytes(&mut iv);
+        let label = piece_label(i as u32, i == count - 1);
+        let sealed = cipher.encrypt(Nonce::from_slice(&iv), Payload { msg: piece, aad: &label }).expect("sealing never fails");
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(&sealed);
+    }
+    out
+}
+
+/// Sealed bytes up to the server, which answers with their id. Tries each of the cluster's servers.
+pub async fn upload(server: &str, room: &str, write: &str, sealed: Vec<u8>) -> Result<String, String> {
+    let ask = Ask {
+        method: reqwest::Method::POST,
+        headers: vec![("content-type", "application/octet-stream".into()), ("x-nook-write", write.to_string())],
+        body: Some(sealed),
+        timeout: Duration::from_millis(SEND_MS),
+    };
+    let res = ask_with(server, &format!("/api/v1/spaces/{room}/files"), ask).await.ok_or("The server could not be reached.")?;
+    let status = res.status().as_u16();
+    let body: serde_json::Value = res.json().await.unwrap_or_default();
+    if status == 200 {
+        if let Some(id) = body.get("id").and_then(|v| v.as_str()) {
+            return Ok(id.to_string());
+        }
+    }
+    let said = body.pointer("/error/message").and_then(|v| v.as_str());
+    Err(match said {
+        Some(m) => m.to_string(),
+        None if (400..500).contains(&status) || status == 507 => "The server would not take that file.".into(),
+        None => format!("The server said {status}."),
+    })
+}
+
+/// A file, sealed and sent: what goes in the message. `w` and `h` for a picture or a video.
+pub async fn send_file(server: &str, room: &str, write: &str, name: &str, mime: &str, plain: Vec<u8>, size: Option<(u32, u32)>) -> Result<crate::clean::Attachment, String> {
+    use rand::RngCore;
+    let mut key = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut key);
+    let len = plain.len() as u64;
+    let sealed = tokio::task::spawn_blocking(move || seal_pieces(&key, &plain)).await.map_err(|e| e.to_string())?;
+    let kept = sealed.clone();
+    let id = upload(server, room, write, sealed).await?;
+    // Kept here, as what others send is, so it shows at once.
+    if len <= KEEP_MOST_BYTES {
+        if let Some(path) = kept_path(&id) {
+            if let Some(dir) = path.parent() {
+                let _ = tokio::fs::create_dir_all(dir).await;
+            }
+            let _ = tokio::fs::write(path, kept).await;
+        }
+    }
+    Ok(crate::clean::Attachment {
+        id,
+        name: if name.is_empty() { "file".into() } else { name.to_string() },
+        mime: if mime.is_empty() { "application/octet-stream".into() } else { mime.to_string() },
+        size: len,
+        key: crate::bytes::to_base64_url(&key),
+        w: size.map(|s| s.0),
+        h: size.map(|s| s.1),
+        dur: None,
+        thumb: None,
+        poster: None,
+        chunk: Some(CHUNK_BYTES),
+    })
+}
+
+#[cfg(test)]
+mod sending {
+    use super::*;
+
+    #[test]
+    fn sealed_pieces_open_again() {
+        let key = [7u8; 32];
+        for len in [0usize, 10, CHUNK_BYTES as usize, CHUNK_BYTES as usize * 2 + 5] {
+            let plain: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let sealed = seal_pieces(&key, &plain);
+            let opened = open_sealed(&crate::bytes::to_base64_url(&key), &sealed, len as u64, Some(CHUNK_BYTES)).expect("opens");
+            assert_eq!(opened, plain);
+        }
+    }
+}

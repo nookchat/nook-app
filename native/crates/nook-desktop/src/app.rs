@@ -89,6 +89,11 @@ pub struct NookApp {
     /// The settings page, while it is open.
     pub settings: crate::settings::SettingsState,
     pub picker_for: Option<String>,
+    /// Files waiting to go with the next message.
+    pub outbox: Vec<crate::outbox::Pending>,
+    outbox_seq: u64,
+    /// Messages with files on their way up.
+    pub uploading: usize,
     pub welcomed: bool,
     /// The welcome is on "I have an account".
     pub has_account: bool,
@@ -251,6 +256,9 @@ impl NookApp {
             stage: Default::default(),
             settings: Default::default(),
             picker_for: None,
+            outbox: Vec::new(),
+            outbox_seq: 0,
+            uploading: 0,
             welcomed,
             has_account: false,
             link_input,
@@ -342,6 +350,133 @@ impl NookApp {
             voice.set_deafened(!voice.deafened());
         }
         cx.notify();
+    }
+
+    /// The paperclip: the system's file picker, any number of files.
+    pub fn pick_files(&mut self, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Send".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let _ = this.update(cx, |this, cx| this.add_paths(paths, cx));
+        })
+        .detach();
+    }
+
+    /// Files from the disk, read and made ready off the drawing thread.
+    pub fn add_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if self.space().is_none() || paths.is_empty() {
+            return;
+        }
+        let room = crate::outbox::MOST_FILES.saturating_sub(self.outbox.len());
+        let paths: Vec<_> = paths.into_iter().filter(|p| p.is_file()).take(room).collect();
+        let first = self.outbox_seq;
+        self.outbox_seq += paths.len() as u64;
+        let made = cx.background_executor().spawn(async move {
+            paths
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, p)| {
+                    let bytes = std::fs::read(&p).ok()?;
+                    let name = p.file_name()?.to_string_lossy().to_string();
+                    Some(crate::outbox::prepare(first + i as u64, name, bytes))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let ready = made.await;
+            let _ = this.update(cx, |this, cx| {
+                this.outbox.extend(ready);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A picture (or files) from the clipboard.
+    fn paste_files(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        for entry in item.entries() {
+            match entry {
+                gpui::ClipboardEntry::Image(image) => {
+                    let ext = match image.format {
+                        gpui::ImageFormat::Jpeg => "jpg",
+                        gpui::ImageFormat::Gif => "gif",
+                        gpui::ImageFormat::Webp => "webp",
+                        gpui::ImageFormat::Bmp => "bmp",
+                        _ => "png",
+                    };
+                    let id = self.outbox_seq;
+                    self.outbox_seq += 1;
+                    let bytes = image.bytes.clone();
+                    let made = cx.background_executor().spawn(async move { crate::outbox::prepare(id, format!("pasted.{ext}"), bytes) });
+                    cx.spawn(async move |this, cx| {
+                        let ready = made.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.outbox.len() < crate::outbox::MOST_FILES {
+                                this.outbox.push(ready);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                gpui::ClipboardEntry::ExternalPaths(paths) => self.add_paths(paths.paths().to_vec(), cx),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn drop_pending(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.outbox.retain(|p| p.id != id);
+        cx.notify();
+    }
+
+    /// The files go up, sealed, then the message that carries them.
+    fn send_with_files(&mut self, space: Arc<Space>, channel: String, text: String, cx: &mut Context<Self>) {
+        if !channel.starts_with('@') {
+            let may = {
+                let chat = space.chat.lock();
+                chat.log.may_talk(&chat.me, &channel)
+            };
+            if !may {
+                self.say("You can't write in this channel.", cx);
+                return;
+            }
+        }
+        let files = std::mem::take(&mut self.outbox);
+        let reply = self.reply.take().map(|m| m.id.clone());
+        self.composer.update(cx, |c, cx| c.clear(cx));
+        self.uploading += 1;
+        cx.notify();
+        let (server, room, write) = (space.server.clone(), space.room.id.clone(), space.room.write.clone());
+        let work = nook_core::rt::spawn(async move {
+            let mut sent = Vec::new();
+            for f in files {
+                let bytes = Arc::try_unwrap(f.bytes).unwrap_or_else(|b| (*b).clone());
+                sent.push(nook_core::files::send_file(&server, &room, &write, &f.name, &f.mime, bytes, f.size).await?);
+            }
+            Ok::<_, String>(sent)
+        });
+        cx.spawn(async move |this, cx| {
+            let done = work.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = this.update(cx, |this, cx| {
+                this.uploading -= 1;
+                match done {
+                    Ok(files) => {
+                        if let Some(to) = channel.strip_prefix('@') {
+                            if space.write(|c| c.say_direct(to, &text, &files)).is_none() {
+                                this.say("They can't get direct messages here yet.", cx);
+                            }
+                        } else {
+                            space.write(|c| c.say(&text, &channel, reply.as_deref(), false, false, &files));
+                        }
+                    }
+                    Err(err) => this.say(format!("The files did not send: {err}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Asks for a picture, makes it small and sends it to every space as your picture (or cover).
@@ -735,6 +870,7 @@ impl NookApp {
                     self.edit_last(cx);
                 }
             }
+            InputEvent::PastedImage => self.paste_files(cx),
             _ => {}
         }
     }
@@ -766,6 +902,9 @@ impl NookApp {
             }
             self.composer.update(cx, |c, cx| c.clear(cx));
             return cx.notify();
+        }
+        if !self.outbox.is_empty() {
+            return self.send_with_files(space, channel, text, cx);
         }
         if text.trim().is_empty() {
             return;
@@ -894,6 +1033,10 @@ impl Render for NookApp {
                     Some(space) => this.toggle_share(space, cx),
                     None => this.say("Join a voice channel to share your screen.", cx),
                 }
+            }))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                let list: Vec<std::path::PathBuf> = paths.paths().to_vec();
+                this.add_paths(list, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && this.settings_open() && this.dialog.is_none() {

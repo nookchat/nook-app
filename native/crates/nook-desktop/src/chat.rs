@@ -200,6 +200,7 @@ impl NookApp {
                 .border_2()
                 .border_color(if focused { t.accent } else { t.surface_2 })
                 .children(above.map(|a| div().pl(px(10.)).pr(px(6.)).pt(px(4.)).child(a)))
+                .when(!self.outbox.is_empty() || self.uploading > 0, |d| d.child(self.render_outbox(cx)))
                 .child(
                     div()
                         .flex()
@@ -210,7 +211,7 @@ impl NookApp {
                         .pr(px(6.))
                         .py(px(4.))
                         .when(!may_talk, |d| d.opacity(0.5))
-                        .child(tool("attach", "paperclip", 20.).on_click(cx.listener(|this, _, _, cx| this.say("Sending files is coming to the desktop app soon.", cx))))
+                        .child(tool("attach", "paperclip", 20.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
                         .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.say("Clips are coming to the desktop app soon.", cx))))
                         .child(div().flex_1().min_w_0().py(px(11.)).px(px(4.)).child(self.composer.clone()))
                         .child(
@@ -574,6 +575,52 @@ impl NookApp {
             })));
         }
         bar
+    }
+
+    /// The files waiting to go, each with a way to take it out, and what is on its way up.
+    fn render_outbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let mut row = div().flex().flex_wrap().gap(px(8.)).px(px(14.)).pt(px(12.));
+        for f in &self.outbox {
+            let id = f.id;
+            let face: AnyElement = if let Some(preview) = f.preview.clone() {
+                gpui::img(gpui::ImageSource::Image(preview))
+                .size(px(44.))
+                .rounded(px(8.))
+                .object_fit(gpui::ObjectFit::Cover)
+                .into_any_element()
+            } else {
+                div().size(px(44.)).rounded(px(8.)).bg(t.surface_2).flex().items_center().justify_center().child(icon("file", 20., t.text_secondary)).into_any_element()
+            };
+            row = row.child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .p(px(6.))
+                    .pr(px(30.))
+                    .max_w(px(260.))
+                    .rounded(px(12.))
+                    .bg(t.surface_0)
+                    .border_1()
+                    .border_color(t.border)
+                    .child(face)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(f.name.clone()))
+                            .child(div().text_size(px(12.)).text_color(t.text_muted).child(crate::outbox::size_label(f.bytes.len()))),
+                    )
+                    .child(div().absolute().top(px(4.)).right(px(4.)).child(icon_button(SharedString::from(format!("unsend-{id}")), "close", 12., cx).on_click(cx.listener(move |this, _, _, cx| this.drop_pending(id, cx))))),
+            );
+        }
+        if self.uploading > 0 {
+            row = row.child(div().flex().items_center().px(px(10.)).text_size(px(13.)).text_color(t.text_muted).child(if self.uploading == 1 { "Sending a file…".to_string() } else { format!("Sending {} messages with files…", self.uploading) }));
+        }
+        row
     }
 
     /// A picture or a video sent as a file: the picture itself, or the video's first frame.

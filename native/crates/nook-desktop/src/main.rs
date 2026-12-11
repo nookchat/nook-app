@@ -6,6 +6,7 @@ mod app;
 mod chat;
 mod format;
 mod media;
+mod outbox;
 mod picture;
 mod settings;
 mod stage;

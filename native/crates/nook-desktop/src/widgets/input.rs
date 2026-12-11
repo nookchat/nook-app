@@ -95,6 +95,8 @@ pub enum InputEvent {
     Tab,
     Focused,
     Blurred,
+    /// Ctrl-V with a picture on the clipboard and no text: the composer sends it as a file.
+    PastedImage,
 }
 
 pub struct TextInput {
@@ -460,9 +462,12 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        if let Some(text) = item.text() {
             let text = text.replace("\r\n", "\n");
             self.insert(&text, cx);
+        } else if item.entries().iter().any(|e| matches!(e, gpui::ClipboardEntry::Image(_) | gpui::ClipboardEntry::ExternalPaths(_))) {
+            cx.emit(InputEvent::PastedImage);
         }
     }
 
