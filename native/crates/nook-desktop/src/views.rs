@@ -834,7 +834,7 @@ impl NookApp {
                                 .flex_col()
                                 .line_height(px(18.))
                                 .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(colour).child(state))
-                                .child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(format!("{channel} / {space_name}"))),
+                                .child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(crate::calls::call_words(&space, &channel).unwrap_or_else(|| format!("{channel} / {space_name}")))),
                         )
                         .child(
                             div()

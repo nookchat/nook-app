@@ -99,6 +99,8 @@ pub struct NookApp {
     /// Where the status menu opened, while it is open.
     pub status_menu: Option<gpui::Point<gpui::Pixels>>,
     pub space_settings: Option<crate::space_settings::SpaceSettings>,
+    /// Somebody ringing, with the ringtone playing.
+    pub ring: Option<crate::calls::Ring>,
     pub wave_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub overview_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub note_editor: Entity<TextInput>,
@@ -433,6 +435,7 @@ impl NookApp {
             board: Default::default(),
             status_menu: None,
             space_settings: None,
+            ring: None,
             wave_bounds: None,
             overview_bounds: None,
             note_editor,
@@ -495,6 +498,9 @@ impl NookApp {
                     crate::cues::play(cue);
                 }
                 self.voice_was = now;
+            }
+            if let Notice::Space { room, what: SpaceNotice::Call } = n {
+                self.calls_changed(room, cx);
             }
             if let Notice::Space { room, what: SpaceNotice::Refused(_) } = n {
                 if self.page == Page::Space(room.clone()) {
@@ -1435,6 +1441,7 @@ impl Render for NookApp {
                     .child(div().px(px(20.)).py(px(14.)).rounded(px(14.)).bg(t.surface_1).font_weight(FontWeight::SEMIBOLD).child(b))
             }))
             .children((self.notify_offer && self.welcomed && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
+            .children(self.render_call_card(cx))
             .children(self.toast.clone().map(|(text, _)| {
                 div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                     div().px(px(16.)).py(px(10.)).rounded(px(12.)).bg(t.brand).text_color(t.on_brand).text_size(px(14.)).shadow_lg().child(SharedString::from(text)),

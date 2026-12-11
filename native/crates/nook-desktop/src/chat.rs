@@ -109,6 +109,10 @@ impl NookApp {
                             .when(!direct, |d| d.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Topic, window, cx))))
                             .child(topic),
                     )
+                    .when_some(channel.strip_prefix('@').filter(|k| space.call().is_none_or(|c| c.with != *k)), |d, key| {
+                        let (space, key) = (space.clone(), key.to_string());
+                        d.child(head_button("head-call", "phone", cx).on_click(cx.listener(move |this, _, _, cx| this.start_call(space.clone(), key.clone(), cx))))
+                    })
                     .child(head_button("head-search", "search", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Search, window, cx))))
                     .when(!direct, |d| d.child(head_button("head-threads", "thread", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Threads, window, cx)))))
                     .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Pins, window, cx)))))
@@ -120,6 +124,7 @@ impl NookApp {
                         })))
                     }),
             )
+            .children(channel.strip_prefix('@').and_then(|key| self.render_call_strip(space, key, cx)))
             .child(if self.messages.is_empty() {
                 div()
                     .flex_1()

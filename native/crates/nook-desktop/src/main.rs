@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod calls;
 mod chat;
 mod emoji;
 mod emoji_data;

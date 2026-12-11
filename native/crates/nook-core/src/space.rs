@@ -117,6 +117,8 @@ struct SpaceState {
     status_detail: String,
     call: Option<CallState>,
     ringing: Option<Ringing>,
+    /// Why the last call ended, until the app has said so.
+    call_end: Option<String>,
     ring_timer: Option<JoinHandle<()>>,
     key_timer: Option<JoinHandle<()>>,
     look_timer: Option<JoinHandle<()>>,
@@ -238,6 +240,11 @@ impl Space {
 
     pub fn call(&self) -> Option<CallState> {
         self.state.lock().call.clone()
+    }
+
+    /// Why the last call ended, once: "They declined.", "No answer.", "Call ended.".
+    pub fn take_call_end(&self) -> Option<String> {
+        self.state.lock().call_end.take()
     }
 
     pub fn ringing(&self) -> Option<Ringing> {
@@ -709,7 +716,9 @@ impl Space {
                 voice.leave();
             }
         }
-        let _ = reason;
+        if !reason.is_empty() {
+            self.state.lock().call_end = Some(reason.to_string());
+        }
         self.tell(SpaceNotice::Call);
     }
 
