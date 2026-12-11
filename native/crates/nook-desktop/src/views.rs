@@ -733,9 +733,9 @@ impl NookApp {
         };
         let me_name = me::display_name();
         let my_picture = my_avatar(&avatars, &me_key);
-        let mine = space.and_then(|s| s.said_by(&me_key)).unwrap_or_default();
-        let my_status = mine.get("statusText").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let my_look = presence_look(&mine, true);
+        let mine = crate::status::mine();
+        let my_status = mine.text.clone();
+        let my_look = crate::status::look(&mine.mode);
         let panel_bg = t.surface_1;
         div()
                     .m(px(8.))
@@ -755,6 +755,9 @@ impl NookApp {
                             .min_w_0()
                             .flex()
                             .items_center()
+                            .id("me-status")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _, cx| this.toggle_status_menu(ev.position(), cx)))
                             .child(
                                 div()
                                     .relative()
@@ -1220,6 +1223,8 @@ impl NookApp {
             Dialog::LeaveSpace => ("Leave this space?".into(), "It goes from your list on every device. You can come back with its link.".into(), Some("Leave")),
             Dialog::Profile(_) => (String::new(), String::new(), None),
             Dialog::NewNote => ("New note".into(), "What should the note be called?".into(), Some("Make it")),
+            Dialog::Poll => ("Ask a poll".into(), String::new(), Some("Ask")),
+            Dialog::StatusWords => ("What are you up to?".into(), "Everybody in your spaces sees it under your name.".into(), Some("Save")),
             Dialog::RenameNote => ("Rename the note".into(), String::new(), Some("Save")),
             Dialog::DeleteNote => ("Delete this note?".into(), "It goes for everybody in this space.".into(), Some("Delete")),
         };
@@ -1243,8 +1248,16 @@ impl NookApp {
             card = card.child(div().text_color(t.text_secondary).text_size(px(14.)).child(about));
         }
         match &dialog {
-            Dialog::Join | Dialog::Password { .. } | Dialog::Make | Dialog::NewChannel { .. } | Dialog::Topic | Dialog::NewNote | Dialog::RenameNote => {
+            Dialog::Join | Dialog::Password { .. } | Dialog::Make | Dialog::NewChannel { .. } | Dialog::Topic | Dialog::NewNote | Dialog::StatusWords | Dialog::RenameNote => {
                 card = card.child(field_frame(a_focused, cx).child(self.field_a.clone()));
+            }
+            Dialog::Poll => {
+                let caption = |text: &'static str| div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_secondary).child(text);
+                card = card
+                    .child(caption("The question"))
+                    .child(field_frame(a_focused, cx).child(self.field_a.clone()))
+                    .child(caption("The answers, separated by commas"))
+                    .child(field_frame(b_focused, cx).child(self.field_b.clone()));
             }
             Dialog::Settings => {
                 let mode = theme::mode(cx);

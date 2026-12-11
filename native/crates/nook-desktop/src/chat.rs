@@ -134,11 +134,22 @@ impl NookApp {
             } else {
                 rows.into_any_element()
             })
+            .child({
+                let typing = crate::typing::who(space, channel);
+                div()
+                    .flex_none()
+                    .h(px(20.))
+                    .px(px(24.))
+                    .text_size(px(12.5))
+                    .text_color(t.text_muted)
+                    .when(!typing.is_empty(), |d| d.child(format!("{}…", crate::typing::words(&typing))))
+            })
             .child(self.render_composer(&names, composer_focused, may_talk, cx))
     }
 
     fn render_composer(&mut self, names: &[(String, String)], focused: bool, may_talk: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let direct_here = self.space().is_some_and(|s| self.channel_in(&s).starts_with('@'));
         let above: Option<AnyElement> = if let Some(m) = &self.reply {
             let p = preview(&m.text, names);
             Some(
@@ -215,6 +226,7 @@ impl NookApp {
                         .when(!may_talk, |d| d.opacity(0.5))
                         .child(tool("attach", "paperclip", 20.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
                         .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.say("Clips are coming to the desktop app soon.", cx))))
+                        .when(!direct_here, |d| d.child(tool("poll", "poll", 20.).on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
                         .child(div().flex_1().min_w_0().py(px(11.)).px(px(4.)).child(self.composer.clone()))
                         .child(
                             div()

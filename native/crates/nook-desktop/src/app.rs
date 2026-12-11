@@ -50,6 +50,8 @@ pub enum Dialog {
     LeaveSpace,
     Profile(String),
     NewNote,
+    StatusWords,
+    Poll,
     RenameNote,
     DeleteNote,
 }
@@ -94,6 +96,8 @@ pub struct NookApp {
     pub open_note: Option<crate::notes::OpenNote>,
     /// Adding to the soundboard and keeping it, and where its waves were last drawn.
     pub board: crate::sound_maker::Board,
+    /// Where the status menu opened, while it is open.
+    pub status_menu: Option<gpui::Point<gpui::Pixels>>,
     pub wave_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub overview_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub note_editor: Entity<TextInput>,
@@ -280,8 +284,11 @@ impl NookApp {
         let (tx, rx) = async_channel::unbounded::<Notice>();
         let listener = notice::listen(move |n| {
             if let Notice::Space { room, what: SpaceNotice::Data { from, raw } } = n {
-                crate::sounds::heard(room, from, raw);
-                return;
+                // Typing shows on the screen, so it goes on to the window; a sound only plays.
+                if !crate::typing::heard(room, from, raw) {
+                    crate::sounds::heard(room, from, raw);
+                    return;
+                }
             }
             let _ = tx.try_send(n.clone());
         });
@@ -313,6 +320,20 @@ impl NookApp {
             }
         });
         // Times shown as "5m" move on, and a space that was syncing settles: a quiet redraw.
+        // Who is typing fades after a few seconds: the window looks again while anybody is.
+        let typists = cx.spawn(async move |this, cx| {
+            let mut was = false;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(1000)).await;
+                let now = crate::typing::any();
+                // Your status, also as it changes on your other devices.
+                crate::status::tell_all();
+                if (now || was) && this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                was = now;
+            }
+        });
         let tick = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(30)).await;
             if this.update(cx, |_, cx| cx.notify()).is_err() {
@@ -409,6 +430,7 @@ impl NookApp {
             stage: Default::default(),
             open_note: None,
             board: Default::default(),
+            status_menu: None,
             wave_bounds: None,
             overview_bounds: None,
             note_editor,
@@ -448,7 +470,7 @@ impl NookApp {
             generation: 0,
             focus,
             toast_seq: 0,
-            _tasks: vec![bridge, tick, media, voice, screens, opened, videos],
+            _tasks: vec![bridge, typists, tick, media, voice, screens, opened, videos],
             _subs: subs,
             listener,
         }
@@ -458,6 +480,7 @@ impl NookApp {
         for n in &batch {
             if let Notice::Space { room, what: SpaceNotice::Fresh(ids) } = n {
                 if let Some(space) = registry::get(room) {
+                    crate::typing::done(&space, ids);
                     let shown = self.page == Page::Space(room.clone());
                     // Looking at Nook: what is in front of you, or "" for elsewhere in the app.
                     let looking = self.window_active.then(|| if shown { self.channel_in(&space) } else { String::new() });
@@ -834,6 +857,8 @@ impl NookApp {
             Dialog::Settings => ("Your name", me::display_name(), "https://your-server.example"),
             Dialog::NewChannel { .. } => ("new-channel", String::new(), ""),
             Dialog::NewNote => ("Untitled", String::new(), ""),
+            Dialog::StatusWords => ("Out for lunch", crate::status::mine().text, ""),
+            Dialog::Poll => ("Tea or coffee?", String::new(), "Yes, No"),
             Dialog::RenameNote => ("Untitled", self.space().and_then(|s| {
                 let id = self.note_in(&s)?;
                 s.chat.lock().log.notes().iter().find(|n| n.id == id).map(|n| n.title.clone())
@@ -853,7 +878,11 @@ impl NookApp {
         });
         self.field_b.update(cx, |f, cx| {
             f.set_placeholder(b_hint.to_string(), cx);
-            f.set_text(if matches!(dialog, Dialog::Settings) { default_server() } else { String::new() }, cx);
+            f.set_text(match dialog {
+                Dialog::Settings => default_server(),
+                Dialog::Poll => "Yes, No".to_string(),
+                _ => String::new(),
+            }, cx);
         });
         self.dialog = Some(dialog);
         crate::widgets::input::focus(&self.field_a, window, cx);
@@ -963,6 +992,11 @@ impl NookApp {
                 self.close_dialog(window, cx);
             }
             Some(Dialog::LeaveSpace) => self.leave_space(window, cx),
+            Some(Dialog::Poll) => self.submit_poll(&a, &b, window, cx),
+            Some(Dialog::StatusWords) => {
+                crate::status::save(None, Some(&a));
+                self.close_dialog(window, cx);
+            }
             Some(Dialog::NewNote) => {
                 self.close_dialog(window, cx);
                 self.make_note(&a, window, cx);
@@ -1154,6 +1188,14 @@ impl NookApp {
                 }
             }
             InputEvent::PastedImage => self.paste_files(cx),
+            InputEvent::Changed => {
+                if !self.composer.read(cx).text().trim().is_empty() && self.editing.is_none() {
+                    if let Some(space) = self.space() {
+                        let channel = self.channel_in(&space);
+                        crate::typing::say(&space, &channel);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1179,6 +1221,7 @@ impl NookApp {
         let text = self.composer.read(cx).text().trim_end().to_string();
         let Some(space) = self.space() else { return };
         let channel = self.channel_in(&space);
+        crate::typing::sent(&space.room.id);
         if let Some(id) = self.editing.take() {
             if !text.trim().is_empty() {
                 space.write(|c| c.edit(&id, &text));
@@ -1190,6 +1233,9 @@ impl NookApp {
             return self.send_with_files(space, channel, text, cx);
         }
         if text.trim().is_empty() {
+            return;
+        }
+        if text.starts_with('/') && !text.starts_with("/me ") && self.run_command(&text, &space, &channel, _window, cx) {
             return;
         }
         if let Some(rest) = text.strip_prefix("/me ") {
@@ -1368,6 +1414,7 @@ impl Render for NookApp {
             .children(self.render_full_stage(window, cx))
             .children(self.render_share_menu(window, cx))
             .children(self.render_sound_maker(window, cx))
+            .children(self.render_status_menu(window, cx))
             .children(self.render_board_edit(window, cx))
             .children(self.render_viewer(window, cx))
             .children(self.busy.clone().map(|b| {
