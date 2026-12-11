@@ -67,7 +67,7 @@ pub fn on_picture(wake: impl Fn() + Send + Sync + 'static) {
     *WAKE.lock() = Some(Arc::new(wake));
 }
 
-fn wake() {
+pub(crate) fn wake() {
     let held = WAKE.lock().clone();
     if let Some(wake) = held {
         wake();

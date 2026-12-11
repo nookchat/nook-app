@@ -92,6 +92,7 @@ pub struct NookApp {
     pub space_menu: bool,
     /// The screens on the stage, as gpui holds their pictures.
     pub stage: crate::stage::Shown,
+    pub cameras: crate::cameras::Cameras,
     /// The note open, and the box its markdown is written in.
     pub open_note: Option<crate::notes::OpenNote>,
     /// Adding to the soundboard and keeping it, and where its waves were last drawn.
@@ -454,6 +455,7 @@ impl NookApp {
             ring: None,
             voice_notes: Default::default(),
             recording_clips: Default::default(),
+            cameras: Default::default(),
             wave_bounds: None,
             overview_bounds: None,
             note_editor,

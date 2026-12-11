@@ -4,6 +4,7 @@
 
 mod app;
 mod calls;
+mod cameras;
 mod chat;
 mod clips;
 mod emoji;

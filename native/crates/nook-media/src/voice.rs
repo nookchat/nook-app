@@ -77,6 +77,8 @@ struct State {
     failed: HashSet<String>,
     retry: Option<JoinHandle<()>>,
     ice: Option<Ice>,
+    /// Sessions in voice that say their camera is on.
+    filming: HashSet<String>,
 }
 
 pub struct Voice {
@@ -96,6 +98,12 @@ struct Call {
     track: Arc<TrackLocalStaticSample>,
     ssrc: u32,
     sender: Mutex<Option<Arc<dyn RtpSender>>>,
+    /// The line for your camera, there from the start so turning it on needs no new handshake.
+    camera: Arc<TrackLocalStaticSample>,
+    camera_ssrc: u32,
+    camera_sender: Mutex<Option<Arc<dyn RtpSender>>>,
+    /// The newest picture from their camera.
+    picture: Arc<Mutex<Option<crate::screen::Picture>>>,
     remote_set: AtomicBool,
     pending: Mutex<Vec<RTCIceCandidateInit>>,
     live: AtomicBool,
@@ -204,8 +212,7 @@ impl PeerConnectionEventHandler for Handler {
                 }
             })
         } else {
-            // Their camera: not shown here yet, but read so the connection keeps flowing.
-            rt::spawn(async move { while track.poll().await.is_some() {} })
+            rt::spawn(crate::camera::watch(track, Arc::downgrade(&call.picture)))
         };
         call.tasks.lock().push(task);
     }
@@ -270,6 +277,44 @@ impl Voice {
         engine.talking(session)
     }
 
+    /// Turns your camera on or off, in the channel you are in. Slow to turn on: not on the
+    /// window's thread.
+    pub fn set_camera(&self, on: bool) -> Result<(), String> {
+        if on {
+            if self.channel().is_none() {
+                return Ok(());
+            }
+            crate::camera::start()?;
+            // Left while it was starting.
+            if self.channel().is_none() {
+                crate::camera::stop();
+                return Ok(());
+            }
+        } else {
+            crate::camera::stop();
+        }
+        self.announce();
+        Ok(())
+    }
+
+    /// Sessions in your channel with their camera on, not yours.
+    pub fn filming(&self) -> Vec<String> {
+        let state = self.state.lock();
+        let Some(mine) = &state.channel else { return Vec::new() };
+        let mut out: Vec<String> = state.filming.iter().filter(|s| state.standing.get(*s) == Some(mine)).cloned().collect();
+        out.sort();
+        out
+    }
+
+    /// The newest picture from somebody's camera, while it is on.
+    pub fn camera_of(&self, session: &str) -> Option<crate::screen::Picture> {
+        let state = self.state.lock();
+        if !state.filming.contains(session) {
+            return None;
+        }
+        state.calls.get(session).and_then(|c| c.picture.lock().clone())
+    }
+
     pub fn set_muted(&self, muted: bool) {
         {
             let mut state = self.state.lock();
@@ -326,6 +371,21 @@ impl Voice {
         }
         let said = env.data_object();
         let voice = said.get("voice").and_then(Value::as_str).map(clean_channel).filter(|c| !c.is_empty());
+        let filming = voice.is_some() && said.get("camera").and_then(Value::as_bool) == Some(true);
+        let filming_changed = {
+            let mut state = self.state.lock();
+            let changed = if filming { state.filming.insert(env.from.clone()) } else { state.filming.remove(&env.from) };
+            if changed && !filming {
+                // So their last picture does not show again when they turn it back on.
+                if let Some(call) = state.calls.get(&env.from) {
+                    *call.picture.lock() = None;
+                }
+            }
+            changed
+        };
+        if filming_changed {
+            self.tell();
+        }
         let (mine, was) = {
             let mut state = self.state.lock();
             let was = match &voice {
@@ -436,6 +496,17 @@ impl Voice {
                 vec![RTCRtpEncodingParameters { rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc), ..Default::default() }, codec: link::opus_codec(), ..Default::default() }],
             ),
         )?);
+        let camera_ssrc: u32 = rand::random();
+        let camera = Arc::new(TrackLocalStaticSample::new(
+            Instant::now(),
+            MediaStreamTrack::new(
+                format!("nook-{}", self.self_id),
+                format!("camera-{}", rand::random::<u32>()),
+                "camera".into(),
+                RtpCodecKind::Video,
+                vec![RTCRtpEncodingParameters { rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(camera_ssrc), ..Default::default() }, codec: link::h264_codec("42e01f"), ..Default::default() }],
+            ),
+        )?);
         let call = Arc::new(Call {
             peer: peer.to_string(),
             generation,
@@ -443,6 +514,10 @@ impl Voice {
             track,
             ssrc,
             sender: Mutex::new(None),
+            camera,
+            camera_ssrc,
+            camera_sender: Mutex::new(None),
+            picture: Arc::new(Mutex::new(None)),
             remote_set: AtomicBool::new(false),
             pending: Mutex::new(Vec::new()),
             live: AtomicBool::new(false),
@@ -455,6 +530,46 @@ impl Voice {
             old.close();
         }
         Ok(call)
+    }
+
+    /// Sends your camera down the call while it is on, once a codec is agreed.
+    fn feed_camera(&self, call: &Arc<Call>) {
+        let mut units = crate::camera::units();
+        let weak = Arc::downgrade(call);
+        let task = rt::spawn(async move {
+            let mut payload_type: Option<u8> = None;
+            loop {
+                let (unit, duration) = match units.recv().await {
+                    Ok(u) => u,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        crate::camera::want_key();
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                let Some(call) = weak.upgrade() else { break };
+                if call.closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                if !call.live.load(Ordering::SeqCst) {
+                    continue;
+                }
+                if payload_type.is_none() {
+                    let sender = call.camera_sender.lock().clone();
+                    let Some(sender) = sender else { continue };
+                    if let Ok(params) = sender.get_parameters().await {
+                        payload_type = params.rtp_parameters.codecs.first().map(|c| c.payload_type);
+                    }
+                    // Starting from a whole picture.
+                    crate::camera::want_key();
+                    continue;
+                }
+                let Some(pt) = payload_type else { continue };
+                let sample = Sample { data: unit, duration, ..Sample::new(Instant::now()) };
+                let _ = call.camera.sample_writer(call.camera_ssrc, pt).write_sample(&sample).await;
+            }
+        });
+        call.tasks.lock().push(task);
     }
 
     /// Sends the microphone down the call, once a codec is agreed.
@@ -498,9 +613,14 @@ impl Voice {
             .add_transceiver_from_track(call.track.clone() as Arc<dyn TrackLocal>, Some(RTCRtpTransceiverInit { direction: RTCRtpTransceiverDirection::Sendrecv, streams: vec![], send_encodings: vec![] }))
             .await?;
         *call.sender.lock() = transceiver.sender().await?;
-        // Always a line for cameras, so theirs can come without a new handshake.
-        call.pc.add_transceiver_from_kind(RtpCodecKind::Video, Some(RTCRtpTransceiverInit { direction: RTCRtpTransceiverDirection::Recvonly, streams: vec![], send_encodings: vec![] })).await?;
+        // Always a line for cameras, so either can turn one on without a new handshake.
+        let video = call
+            .pc
+            .add_transceiver_from_track(call.camera.clone() as Arc<dyn TrackLocal>, Some(RTCRtpTransceiverInit { direction: RTCRtpTransceiverDirection::Sendrecv, streams: vec![], send_encodings: vec![] }))
+            .await?;
+        *call.camera_sender.lock() = video.sender().await?;
         self.feed(&call);
+        self.feed_camera(&call);
         let offer = call.pc.create_offer(None).await?;
         call.pc.set_local_description(offer).await?;
         let sdp = call.pc.local_description().await.map(|d| d.sdp).unwrap_or_default();
@@ -510,12 +630,19 @@ impl Voice {
 
     async fn answer(&self, peer: &str, sdp: String) -> anyhow::Result<()> {
         let call = self.new_call(peer).await?;
+        let has_video = sdp.contains("m=video");
         call.pc.set_remote_description(RTCSessionDescription::offer(sdp)?).await?;
         call.remote_set.store(true, Ordering::SeqCst);
         call.drain().await;
         let sender = call.pc.add_track(call.track.clone() as Arc<dyn TrackLocal>).await?;
         *call.sender.lock() = Some(sender);
+        // A caller from before cameras has no line for one.
+        if has_video {
+            let sender = call.pc.add_track(call.camera.clone() as Arc<dyn TrackLocal>).await?;
+            *call.camera_sender.lock() = Some(sender);
+        }
         self.feed(&call);
+        self.feed_camera(&call);
         let answer = call.pc.create_answer(None).await?;
         call.pc.set_local_description(answer).await?;
         let sdp = call.pc.local_description().await.map(|d| d.sdp).unwrap_or_default();
@@ -543,6 +670,9 @@ impl Voice {
                 out.insert("deafened".into(), json!(true));
             }
             out.insert("voiceFor".into(), json!((now_ms() - state.since).max(0)));
+            if crate::camera::on() {
+                out.insert("camera".into(), json!(true));
+            }
         }
         out
     }
@@ -556,7 +686,11 @@ impl VoiceLink for Voice {
         match env.kind.as_str() {
             "announce" => self.note_announce(env),
             "bye" => {
-                self.state.lock().standing.remove(&env.from);
+                {
+                    let mut state = self.state.lock();
+                    state.standing.remove(&env.from);
+                    state.filming.remove(&env.from);
+                }
                 self.forget_call(&env.from);
                 self.tell();
             }
@@ -655,6 +789,9 @@ impl VoiceLink for Voice {
             let was = state.channel.take();
             state.muted = false;
             state.deafened = false;
+            if was.is_some() {
+                crate::camera::stop();
+            }
             (state.calls.drain().map(|(_, c)| c).collect::<Vec<_>>(), state.retry.take(), was)
         };
         for call in calls {

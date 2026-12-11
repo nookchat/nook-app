@@ -457,7 +457,7 @@ impl NookApp {
             .into_any_element()
     }
 
-    fn render_trim(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_trim(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx);
         let Some(trim) = self.recording_clips.trim.as_ref() else { return div().into_any_element() };
         let picture = trim.player.as_ref().and_then(|p| p.picture());

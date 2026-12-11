@@ -461,8 +461,9 @@ impl NookApp {
             .child(self.render_rail(&space, &channel, cx))
             .child({
                 let stage = self.render_stage(&space, window, cx);
+                let cameras = self.render_cameras(&space, window, cx);
                 let main = if self.note_in(&space).is_some() { self.render_note(&space, window, cx) } else { self.render_chat(&space, &channel, window, cx).into_any_element() };
-                div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(main).children(self.render_emoji_panel(cx)).children(self.render_gif_panel(cx))
+                div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(cameras).children(stage).child(main).children(self.render_emoji_panel(cx)).children(self.render_gif_panel(cx))
             })
             .map(|d| match self.side.clone() {
                 Some(side) => d.child(self.render_side(&space, side, window, cx)),
@@ -857,7 +858,11 @@ impl NookApp {
                         .gap(px(6.))
                         .child(tool("v-mute", if muted { "mic-off" } else { "mic" }, true, muted).on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))))
                         .child(tool("v-deaf", if deaf { "headphones-off" } else { "headphones" }, true, deaf).on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))))
-                        .child(tool("v-camera", "camera-off", false, false).on_click(cx.listener(|this, _, _, cx| this.say("Your camera is coming to the desktop app soon.", cx))))
+                        .child({
+                            let filming = nook_media::camera::on() || self.cameras.starting;
+                            let camera_space = space.clone();
+                            tool("v-camera", if filming { "video" } else { "video-off" }, false, filming).on_click(cx.listener(move |this, _, _, cx| this.toggle_camera(camera_space.clone(), cx)))
+                        })
                         .child(tool("v-music", "music", false, false).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Board, window, cx))))
                         .child({
                             let sharing = voice.screens.sharing();

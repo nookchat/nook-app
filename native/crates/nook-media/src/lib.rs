@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod board;
+pub mod camera;
 pub mod clip;
 pub mod dsp;
 pub mod link;
