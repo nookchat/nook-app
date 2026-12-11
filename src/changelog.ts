@@ -17,6 +17,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-11-3',
+    title: 'The small Windows app catches up',
+    items: [
+      'Home looks like the other apps: your messages, your spaces, and making or joining a space.',
+      'Pick GIFs from the GIF button, search them and keep favourites.',
+      'Open and write notes, side by side with how they read.',
+      'Add sounds to the soundboard from any sound or video file, and rename, group or take them off.',
+      'Share your screen from a menu with a live picture of each screen and window.',
+    ],
+  },
+  {
     id: '2026-12-11-2',
     title: 'More in the small Windows app',
     items: [
