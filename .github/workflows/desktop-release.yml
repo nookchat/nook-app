@@ -1,8 +1,9 @@
 # Builds the desktop app on macOS, Windows and Linux, each on its own system,
-# and the native Windows app (native/), and publishes a GitHub release that the
-# desktop apps update from. The native app comes as Nook-Native-Setup.exe and as
-# Nook-Native-x64.exe, the exe it updates itself from: names without the version,
-# so releases/latest/download/Nook-Native-Setup.exe always links the newest.
+# and the native app (native/) for Windows and macOS, and publishes a GitHub release
+# that the desktop apps update from. The native app comes as Nook-Native-Setup.exe and
+# Nook-Native-x64.exe (the exe it updates itself from) on Windows, and as
+# Nook-Native-mac.dmg and Nook-Native-mac.zip (what it updates itself from) on a Mac:
+# names without the version, so releases/latest/download/... always links the newest.
 #
 # To release: raise "version" in package.json, desktop/package.json and
 # native/Cargo.toml, commit,
@@ -152,9 +153,54 @@ jobs:
           path: native/out/Nook-Native-*
           if-no-files-found: error
 
+  native-mac:
+    needs: prepare
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The native version is the release's
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::native/Cargo.toml says $version, but the release is $TAG."
+            exit 1
+          fi
+          echo "NOOK_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Rust, for Apple silicon and Intel
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --release --locked -p nook-desktop --target aarch64-apple-darwin
+          cargo build --release --locked -p nook-desktop --target x86_64-apple-darwin
+          lipo -create -output target/nook-universal target/aarch64-apple-darwin/release/nook target/x86_64-apple-darwin/release/nook
+          lipo -info target/nook-universal
+      # Nook-Native-mac.zip is what the app updates itself from; the .dmg is what people download.
+      - name: Nook.app
+        run: installer/mac/bundle.sh "$NOOK_VERSION" target/nook-universal out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nook-native-mac
+          path: |
+            native/out/Nook-Native-mac.zip
+            native/out/Nook-Native-mac.dmg
+          if-no-files-found: error
+
   publish:
-    needs: [prepare, build, native]
-    if: needs.prepare.outputs.publish == 'true'
+    needs: [prepare, build, native, native-mac]
+    # A Mac build that fails leaves the Mac app on the last version; it does not hold back the rest.
+    if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && needs.build.result == 'success' && needs.native.result == 'success' }}
     runs-on: ubuntu-latest
     # The one job that writes the release. It runs no build tools: only the builds, as made.
     permissions:
@@ -177,7 +223,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D out -p 'Nook-*.dmg' -p 'Nook-*.exe' -p 'Nook-*.AppImage'
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D out -p 'Nook-*.dmg' -p 'Nook-*.exe' -p 'Nook-*.AppImage' -p 'Nook-Native-mac.zip'
           (cd out && sha256sum Nook-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" out/SHA256SUMS.txt --clobber
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest

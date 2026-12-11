@@ -222,6 +222,7 @@ impl NookApp {
                 .child(if let Some(bar) = self.render_voice_bar(cx) { bar } else {
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_end()
                         .gap(px(2.))
                         .min_h(px(56.))
@@ -232,8 +233,9 @@ impl NookApp {
                         .child(tool("attach", "paperclip", 20.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
                         .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.open_clips(cx))))
                         .when(!direct_here, |d| d.child(tool("poll", "poll", 20.).on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
-                        .child(div().flex_1().min_w_0().py(px(11.)).px(px(4.)).child(self.composer.clone()))
-                        .child(
+                        // A narrow chat puts the buttons on the right under what you type.
+                        .child(div().flex_1().min_w(px(110.)).py(px(11.)).px(px(4.)).child(self.composer.clone()))
+                        .child(div().ml_auto().flex_none().flex().items_end().gap(px(2.)).child(
                             div()
                                 .id("gif")
                                 .flex_none()
@@ -269,7 +271,7 @@ impl NookApp {
                                 .into_any_element()
                         } else {
                             tool("mic", "mic", 20.).on_click(cx.listener(|this, _, _, cx| this.start_voice_note(cx))).into_any_element()
-                        })
+                        }))
                         .into_any_element()
                 }),
         )

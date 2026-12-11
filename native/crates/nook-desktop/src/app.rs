@@ -24,10 +24,10 @@ gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice, Search,
 /// typing, since each needs Ctrl (Command on a Mac).
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        gpui::KeyBinding::new("secondary-shift-m", ToggleMute, None),
-        gpui::KeyBinding::new("secondary-shift-d", ToggleDeafen, None),
-        gpui::KeyBinding::new("secondary-shift-s", ToggleShare, None),
-        gpui::KeyBinding::new("secondary-k", Search, None),
+        gpui::KeyBinding::new(crate::secondary!("shift-m"), ToggleMute, None),
+        gpui::KeyBinding::new(crate::secondary!("shift-d"), ToggleDeafen, None),
+        gpui::KeyBinding::new(crate::secondary!("shift-s"), ToggleShare, None),
+        gpui::KeyBinding::new(crate::secondary!("k"), Search, None),
     ]);
     // A Mac app quits from its menu, or with Command-Q.
     #[cfg(target_os = "macos")]
@@ -69,6 +69,7 @@ pub enum Dialog {
     DeleteBoard,
     /// Words, or a sticky note, on the open whiteboard.
     BoardWords,
+    DeleteAccount,
 }
 
 /// What the message list is drawing, so it is only rebuilt when that changes.
@@ -110,6 +111,8 @@ pub struct NookApp {
     pub cameras: crate::cameras::Cameras,
     /// The note open, and the box its markdown is written in.
     pub open_note: Option<crate::notes::OpenNote>,
+    /// The space last told where the cursor is in a note.
+    pub note_cursor_room: Option<String>,
     pub open_board: Option<crate::whiteboard::OpenBoard>,
     /// Adding to the soundboard and keeping it, and where its waves were last drawn.
     pub board: crate::sound_maker::Board,
@@ -166,6 +169,16 @@ pub struct NookApp {
     /// Asking whether to turn notifications on, shown once.
     pub notify_offer: bool,
     pub welcomed: bool,
+    /// The template a new space starts from, and whether a Discord one is on its way.
+    pub make_template: &'static str,
+    /// The open profile draws again each second while a song plays in it.
+    pub profile_ticking: bool,
+    pub deleting_account: bool,
+    /// The slide of the tour somebody new is on, before they pick a name.
+    pub tour_at: Option<usize>,
+    pub getting_template: bool,
+    /// What came with the update, while it shows.
+    pub whats_new: Option<crate::whats_new::WhatsNew>,
     /// The welcome is on "I have an account".
     pub has_account: bool,
     pub link_input: Entity<TextInput>,
@@ -306,8 +319,9 @@ impl NookApp {
         let (tx, rx) = async_channel::unbounded::<Notice>();
         let listener = notice::listen(move |n| {
             if let Notice::Space { room, what: SpaceNotice::Data { from, raw } } = n {
-                // Typing shows on the screen, so it goes on to the window; a sound only plays.
-                if !crate::typing::heard(room, from, raw) {
+                // Typing and note cursors show on the screen, so they go on to the window; a sound
+                // only plays.
+                if !crate::typing::heard(room, from, raw) && !crate::note_cursors::heard(room, from, raw) {
                     crate::sounds::heard(room, from, raw);
                     return;
                 }
@@ -390,6 +404,26 @@ impl NookApp {
             }
         });
 
+        // Where your cursor is in an open note, for the others in it.
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            if this.update_in(cx, |this, window, cx| this.tell_note_cursor(window, cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+
+        // What you play or listen to changed: Settings shows it.
+        let activity = crate::activity::changes();
+        cx.spawn_in(window, async move |this, cx| {
+            while activity.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // A notification clicked: its space and channel open, and the window comes to the front.
         let clicked = crate::notify::clicks();
         let opened = cx.spawn_in(window, async move |this, cx| {
@@ -465,6 +499,7 @@ impl NookApp {
             space_menu: false,
             stage: Default::default(),
             open_note: None,
+            note_cursor_room: None,
             open_board: None,
             board: Default::default(),
             status_menu: None,
@@ -504,6 +539,12 @@ impl NookApp {
             voice_was: Default::default(),
             notify_offer: crate::notify::should_offer(),
             welcomed,
+            make_template: "scratch",
+            profile_ticking: false,
+            deleting_account: false,
+            tour_at: (!welcomed).then_some(0),
+            getting_template: false,
+            whats_new: None,
             has_account: false,
             link_input,
             waiting: None,
@@ -782,8 +823,10 @@ impl NookApp {
             }
             Ok::<_, String>(sent)
         });
+        let awake = crate::keep_awake::hold();
         cx.spawn(async move |this, cx| {
             let done = work.await.map_err(|e| e.to_string()).and_then(|r| r);
+            drop(awake);
             let _ = this.update(cx, |this, cx| {
                 this.uploading -= 1;
                 match done {
@@ -900,7 +943,11 @@ impl NookApp {
         let (a_hint, a_text, b_hint): (&str, String, &str) = match &dialog {
             Dialog::Join => ("Paste an invite link or code", String::new(), ""),
             Dialog::Password { .. } => ("The space's password", String::new(), ""),
-            Dialog::Make => ("Name your space", String::new(), ""),
+            Dialog::Make => {
+                self.make_template = "scratch";
+                self.getting_template = false;
+                ("Name your space", String::new(), "https://discord.new/…")
+            }
             Dialog::Settings => ("Your name", me::display_name(), "https://your-server.example"),
             Dialog::NewChannel { .. } => ("new-channel", String::new(), ""),
             Dialog::NewNote | Dialog::NewBoard => ("Untitled", String::new(), ""),
@@ -1001,8 +1048,58 @@ impl NookApp {
                     return cx.notify();
                 }
                 let name: String = a.chars().take(48).collect();
-                let name = if name.is_empty() { format!("{}'s space", me::display_name()) } else { name };
-                self.start(OpenSpace { secret: new_secret(), server, fresh: true, name, ..Default::default() }, window, cx);
+                // From a Discord server template: Discord is asked for it first.
+                if !b.is_empty() {
+                    let code = nook_core::templates::discord_template_code(&b);
+                    if code.is_empty() {
+                        self.error = Some("That is not a Discord template link. It looks like discord.new/…".into());
+                        return cx.notify();
+                    }
+                    if self.getting_template {
+                        return;
+                    }
+                    self.getting_template = true;
+                    self.error = None;
+                    cx.notify();
+                    let got = cx.background_executor().spawn(async move {
+                        let raw = nook_core::rt::wait(nook_core::templates::fetch_discord_template(&code))?;
+                        nook_core::templates::setup_from_template(&raw)
+                    });
+                    cx.spawn_in(window, async move |this, cx| {
+                        let got = got.await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.getting_template = false;
+                            if this.dialog != Some(Dialog::Make) {
+                                return;
+                            }
+                            match got {
+                                Ok(setup) => {
+                                    let name = if name.is_empty() { setup.name.clone() } else { name };
+                                    let setup = std::sync::Arc::new(setup);
+                                    let apply: std::sync::Arc<dyn Fn(&mut nook_core::room_chat::RoomChat) + Send + Sync> = std::sync::Arc::new(move |chat| nook_core::templates::apply_discord_setup(chat, &setup));
+                                    this.start(OpenSpace { secret: new_secret(), server, fresh: true, name, setup: Some(apply), ..Default::default() }, window, cx);
+                                }
+                                Err(why) => {
+                                    this.error = Some(why);
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+                let template = nook_core::templates::template(self.make_template);
+                let name = if !name.is_empty() {
+                    name
+                } else if template.id == "scratch" {
+                    format!("{}'s space", me::display_name())
+                } else {
+                    template.example.to_string()
+                };
+                let setup: Option<std::sync::Arc<dyn Fn(&mut nook_core::room_chat::RoomChat) + Send + Sync>> =
+                    (template.id != "scratch").then(|| std::sync::Arc::new(move |chat: &mut nook_core::room_chat::RoomChat| nook_core::templates::apply_template(chat, template)) as _);
+                self.start(OpenSpace { secret: new_secret(), server, fresh: true, name, setup, ..Default::default() }, window, cx);
             }
             Some(Dialog::Settings) => {
                 if !a.is_empty() && a != me::display_name() {
@@ -1045,6 +1142,7 @@ impl NookApp {
                 self.close_dialog(window, cx);
             }
             Some(Dialog::LeaveSpace) => self.leave_space(window, cx),
+            Some(Dialog::DeleteAccount) => self.delete_account(window, cx),
             Some(Dialog::Poll) => self.submit_poll(&a, &b, window, cx),
             Some(Dialog::StatusWords) => {
                 crate::status::save(None, Some(&a));
@@ -1140,6 +1238,7 @@ impl NookApp {
         nook_core::rt::spawn(registry::load());
         crate::widgets::input::focus(&self.composer, window, cx);
         self.say(format!("Welcome back, {}.", me::display_name()), cx);
+        self.whats_new_after_start(cx);
     }
 
     /// Copies the account of the Electron app on this computer.
@@ -1234,6 +1333,8 @@ impl NookApp {
         }
         self.error = None;
         self.welcomed = true;
+        // Somebody new has nothing new to see: everything is new.
+        crate::whats_new::mark_seen();
         nook_core::rt::spawn(registry::load());
         crate::widgets::input::focus(&self.composer, window, cx);
         cx.notify();
@@ -1451,7 +1552,9 @@ impl Render for NookApp {
                 this.add_paths(list, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.recording_clips.open {
+                if ev.keystroke.key == "escape" && this.whats_new.is_some() {
+                    this.close_whats_new(cx);
+                } else if ev.keystroke.key == "escape" && this.recording_clips.open {
                     this.close_clips(cx);
                 } else if ev.keystroke.key == "escape" && this.board.edit.is_some() {
                     this.board.edit = None;
@@ -1505,6 +1608,7 @@ impl Render for NookApp {
             .children((self.notify_offer && self.welcomed && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
             .children(self.render_clips(window, cx))
             .children(self.render_call_card(cx))
+            .children(self.render_whats_new(window, cx))
             .children(self.toast.clone().map(|(text, _)| {
                 div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                     div().px(px(16.)).py(px(10.)).rounded(px(12.)).bg(t.brand).text_color(t.on_brand).text_size(px(14.)).shadow_lg().child(SharedString::from(text)),

@@ -73,6 +73,14 @@ jobs:
           cargo test --locked -p nook-desktop -p nook-core --lib --bins 2>&1 | tee ../build.log
       - name: Nook.app
         run: installer/mac/bundle.sh 0.0.0 target/debug/nook target/mac
+      - name: Intel too, as the release builds it (temporary)
+        run: |
+          set -o pipefail
+          rustup target add x86_64-apple-darwin
+          cargo build --locked -p nook-desktop --target x86_64-apple-darwin 2>&1 | tee ../build.log
+          lipo -create -output target/nook-universal target/debug/nook target/x86_64-apple-darwin/debug/nook
+          lipo -info target/nook-universal
+          installer/mac/bundle.sh 0.0.0 target/nook-universal target/mac-universal
       - name: What failed
         if: failure()
         run: |

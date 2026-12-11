@@ -66,16 +66,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-down", SelectDown, c),
         KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
         KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
-        KeyBinding::new("secondary-a", SelectAll, c),
+        KeyBinding::new(crate::secondary!("a"), SelectAll, c),
         KeyBinding::new("home", Home, c),
         KeyBinding::new("end", End, c),
         KeyBinding::new("shift-home", SelectHome, c),
         KeyBinding::new("shift-end", SelectEnd, c),
-        KeyBinding::new("secondary-v", Paste, c),
+        KeyBinding::new(crate::secondary!("v"), Paste, c),
         KeyBinding::new("shift-insert", Paste, c),
-        KeyBinding::new("secondary-c", Copy, c),
+        KeyBinding::new(crate::secondary!("c"), Copy, c),
         KeyBinding::new("ctrl-insert", Copy, c),
-        KeyBinding::new("secondary-x", Cut, c),
+        KeyBinding::new(crate::secondary!("x"), Cut, c),
         KeyBinding::new("enter", Enter, c),
         KeyBinding::new("shift-enter", Newline, c),
         KeyBinding::new("escape", Escape, c),
@@ -134,6 +134,18 @@ pub struct TextInput {
     /// Where up and down aim, so a column survives a short line.
     goal_x: Option<Pixels>,
     pub disabled: bool,
+    /// Other people's cursors, as a shared note shows them: a caret in their colour with their
+    /// name over it, and their selection.
+    pub others: Vec<OtherCursor>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OtherCursor {
+    /// Bytes into the text; the same twice for a caret.
+    pub start: usize,
+    pub end: usize,
+    pub colour: Hsla,
+    pub name: SharedString,
 }
 
 struct Layout {
@@ -169,6 +181,7 @@ impl TextInput {
             is_selecting: false,
             goal_x: None,
             disabled: false,
+            others: Vec::new(),
         }
     }
 
@@ -206,6 +219,15 @@ impl TextInput {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.set_text("", cx);
+    }
+
+    /// Where the selection was made from, and where the cursor is now: the same for no selection.
+    pub fn selection(&self) -> (usize, usize) {
+        if self.selection_reversed {
+            (self.selected_range.end, self.selected_range.start)
+        } else {
+            (self.selected_range.start, self.selected_range.end)
+        }
     }
 
     pub fn cursor(&self) -> usize {
@@ -690,6 +712,9 @@ struct Prepaint {
     layout: Option<Layout>,
     cursor: Option<PaintQuad>,
     selections: Vec<PaintQuad>,
+    /// Other people's selections and carets, and where each name goes.
+    others: Vec<PaintQuad>,
+    tags: Vec<(Point<Pixels>, Hsla, SharedString)>,
 }
 
 fn runs_for(text: &str, marked: Option<&Range<usize>>, colour: Hsla, window: &Window) -> Vec<TextRun> {
@@ -817,7 +842,41 @@ impl Element for TextElement {
                 selections.push(fill(Bounds::from_corners(point(origin.x, origin.y + b.y), point(origin.x + b.x, origin.y + b.y + line_height)), self.selection_colour));
             }
         }
-        Prepaint { layout: Some(layout), cursor, selections }
+        let mut others = Vec::new();
+        let mut tags = Vec::new();
+        if for_content && !input.masked {
+            let len = input.content.len();
+            let fix = |o: usize| -> usize {
+                let mut o = o.min(len);
+                while !input.content.is_char_boundary(o) {
+                    o -= 1;
+                }
+                o
+            };
+            for other in &input.others {
+                let (s, e) = (fix(other.start.min(other.end)), fix(other.start.max(other.end)));
+                let (Some(a), Some(b)) = (position(s), position(e)) else { continue };
+                let soft = other.colour.opacity(0.22);
+                if s != e {
+                    if a.y == b.y {
+                        others.push(fill(Bounds::from_corners(point(origin.x + a.x, origin.y + a.y), point(origin.x + b.x, origin.y + b.y + line_height)), soft));
+                    } else {
+                        let right = origin.x + bounds.size.width;
+                        others.push(fill(Bounds::from_corners(point(origin.x + a.x, origin.y + a.y), point(right, origin.y + a.y + line_height)), soft));
+                        if b.y > a.y + line_height {
+                            others.push(fill(Bounds::from_corners(point(origin.x, origin.y + a.y + line_height), point(right, origin.y + b.y)), soft));
+                        }
+                        others.push(fill(Bounds::from_corners(point(origin.x, origin.y + b.y), point(origin.x + b.x, origin.y + b.y + line_height)), soft));
+                    }
+                }
+                // The caret is where they are: the end they moved last, as they sent it.
+                let at = if other.start <= other.end { b } else { a };
+                let caret = point(origin.x + at.x, origin.y + at.y);
+                others.push(fill(Bounds::new(caret, size(px(2.), line_height)), other.colour));
+                tags.push((caret, other.colour, other.name.clone()));
+            }
+        }
+        Prepaint { layout: Some(layout), cursor, selections, others, tags }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
@@ -830,11 +889,25 @@ impl Element for TextElement {
             }
         }
         let layout = prepaint.layout.take().unwrap();
+        for quad in prepaint.others.drain(..) {
+            window.paint_quad(quad);
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for (line, top) in layout.lines.iter().zip(layout.tops.iter()) {
                 let _ = line.paint(point(bounds.left(), bounds.top() + *top), layout.line_height, TextAlign::Left, None, window, cx);
             }
         });
+        // Each name in a small flag on top of its caret.
+        for (at, colour, name) in prepaint.tags.drain(..) {
+            let size_px = px(11.);
+            let style = window.text_style();
+            let run = TextRun { len: name.len(), font: style.font(), color: gpui::white(), background_color: None, underline: None, strikethrough: None };
+            let line = window.text_system().shape_line(name, size_px, &[run], None);
+            let (w, h) = (line.width + px(8.), px(15.));
+            let origin = point(at.x, at.y - h);
+            window.paint_quad(fill(Bounds::new(origin, size(w, h)), colour).corner_radii(gpui::Corners { top_left: px(4.), top_right: px(4.), bottom_right: px(4.), bottom_left: px(0.) }));
+            let _ = line.paint(point(origin.x + px(4.), origin.y), h, TextAlign::Left, None, window, cx);
+        }
         if focused {
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);

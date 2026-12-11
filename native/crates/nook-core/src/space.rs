@@ -149,6 +149,14 @@ pub struct Space {
     me: Weak<Space>,
 }
 
+/// Parts of each announce the app works out as it goes, such as how long you have played a game:
+/// they would be stale if kept.
+static LIVE_EXTRAS: once_cell::sync::OnceCell<fn() -> Map<String, Value>> = once_cell::sync::OnceCell::new();
+
+pub fn set_live_extras(f: fn() -> Map<String, Value>) {
+    let _ = LIVE_EXTRAS.set(f);
+}
+
 impl Space {
     /// Starts a space. Slow (the room's key is stretched): call it off the drawing thread.
     pub fn start(open: OpenSpace) -> Option<Arc<Space>> {
@@ -320,6 +328,13 @@ impl Space {
         self.announce();
     }
 
+    /// A deleted account's last word here: its new name, with no picture or cover.
+    pub fn announce_deleted(&self, name: &str) {
+        self.mesh.lock().set_name(name);
+        self.write(|chat| chat.announce_name(name, Some(""), Some("")));
+        self.announce();
+    }
+
     /// A picture or cover you chose (or removed, with ""), told to this space. None keeps what is
     /// there. Waits, as the name does, until the log is known.
     pub fn announce_picture(&self, avatar: Option<&str>, cover: Option<&str>) {
@@ -348,6 +363,9 @@ impl Space {
         let mut extra = Map::new();
         extra.insert("key".into(), json!(identity().pubkey));
         extra.extend(self.state.lock().extras.clone());
+        if let Some(live) = LIVE_EXTRAS.get() {
+            extra.extend(live());
+        }
         let taken = self.voice.lock().clone();
         if let Some(voice) = taken {
             extra.extend(voice.extras());
@@ -877,6 +895,11 @@ impl Space {
             .filter(|env| env.signer == key)
             .max_by(|a, b| a.t.as_f64().unwrap_or(0.0).partial_cmp(&b.t.as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal))
             .map(Envelope::data_object)
+    }
+
+    /// When a person last said what they do, by their clock, in milliseconds.
+    pub fn said_at(&self, key: &str) -> Option<f64> {
+        self.presence.lock().values().filter(|env| env.signer == key).filter_map(|env| env.t.as_f64()).fold(None, |most: Option<f64>, t| Some(most.map_or(t, |m| m.max(t))))
     }
 
     /// The voice channel a session says it is in.

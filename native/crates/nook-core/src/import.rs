@@ -112,7 +112,8 @@ pub fn import_from_electron() -> Result<Imported, String> {
 
 /// On a first start, with nothing of its own yet: comes over from the Electron app if it is here.
 pub fn adopt_if_new() -> Option<Imported> {
-    if store().get(PRIV_KEY).is_some() {
+    // After a delete, a fresh start stays fresh.
+    if store().get(PRIV_KEY).is_some() || store().get("nook.no-adopt.v1").is_some() {
         return None;
     }
     match import_from_electron() {

@@ -20,9 +20,11 @@ use crate::widgets::{avatar, button, field_frame, icon, Kind};
 const TABS: &[(&str, &str, &str, &str)] = &[
     ("profile", "Profile", "user", "User settings"),
     ("servers", "Servers", "server", "User settings"),
+    ("claude", "Connect Claude", "bot", "User settings"),
     ("appearance", "Appearance", "sun", "App settings"),
     ("voice", "Voice & audio", "mic", "App settings"),
     ("notifications", "Notifications", "bell", "App settings"),
+    ("activity", "Activity", "game", "App settings"),
     ("about", "About", "info", ""),
 ];
 
@@ -388,11 +390,16 @@ impl NookApp {
         }
 
         let page = match tab {
-            "profile" => self.settings_profile(window, cx),
+            "profile" => {
+                let profile = self.settings_profile(window, cx);
+                div().flex().flex_col().gap(px(20.)).child(profile).child(self.settings_delete_account(cx)).into_any_element()
+            }
+            "claude" => self.settings_claude(cx),
             "servers" => self.settings_servers(window, cx),
             "appearance" => self.settings_appearance(cx),
             "voice" => self.settings_voice(cx),
             "notifications" => self.settings_notifications(cx),
+            "activity" => self.settings_activity(cx),
             _ => self.settings_about(cx),
         };
 
@@ -460,7 +467,7 @@ impl NookApp {
         let has_cover = !cover.is_empty();
         let focused = self.field_a.read(cx).focus_handle_ref().is_focused(window);
         let strip = match crate::widgets::picture(&cover) {
-            Some(image) => gpui::img(image).w_full().h(px(108.)).rounded(px(12.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+            Some(image) => div().w_full().h(px(108.)).rounded(px(12.)).overflow_hidden().child(gpui::img(image).size_full().rounded(px(12.)).object_fit(gpui::ObjectFit::Cover)).into_any_element(),
             None => div()
                 .w_full()
                 .h(px(108.))
@@ -629,6 +636,54 @@ impl NookApp {
         div().flex().flex_col().gap(px(16.)).child(notes).child(sounds).into_any_element()
     }
 
+    fn settings_activity(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let now_line = |glyph: &'static str, words: String, lit: bool| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .p(px(12.))
+                .rounded(px(10.))
+                .bg(t.surface_2)
+                .text_size(px(13.))
+                .text_color(if lit { t.text_primary } else { t.text_muted })
+                .child(icon(glyph, 16., if lit { t.accent } else { t.text_muted }))
+                .child(div().flex_1().min_w_0().child(words))
+        };
+        let shows_game = crate::activity::shows_playing();
+        let game = match crate::activity::playing() {
+            _ if !shows_game => now_line("game", "Nobody sees what you play.".into(), false),
+            Some(g) => now_line("game", format!("Playing {}", g.name), true),
+            None => now_line("game", "No game is running now.".into(), false),
+        };
+        let shows_song = crate::activity::shows_listening();
+        let song = match crate::activity::listening() {
+            _ if !shows_song => now_line("music", "Nobody sees what you listen to.".into(), false),
+            Some(s) if s.artist.is_empty() => now_line("music", format!("Listening to {}", s.title), true),
+            Some(s) => now_line("music", format!("Listening to {} by {}", s.title, s.artist), true),
+            None => now_line("music", "Spotify is not playing now.".into(), false),
+        };
+        let playing = self
+            .section("What you are playing", cx)
+            .child(note("Nook sees the game you have open and puts it under your name, the way Discord does.", cx))
+            .child(switch_row("a-game", "Show what you are playing", "Everybody in your spaces sees it", shows_game, cx).on_click(cx.listener(move |_, _, _, cx| {
+                crate::activity::set_shows_playing(!shows_game);
+                cx.notify();
+            })))
+            .child(game);
+        let mac_note = if cfg!(target_os = "macos") { " The first time, macOS asks if Nook may control Spotify." } else { "" };
+        let listening = self
+            .section("What you listen to", cx)
+            .child(note(&format!("Nook asks the Spotify app on this computer which song it plays, and puts it under your name, the way Discord does. You need no Spotify login.{mac_note}"), cx))
+            .child(switch_row("a-song", "Show what you listen to on Spotify", "Everybody in your spaces sees the song", shows_song, cx).on_click(cx.listener(move |_, _, _, cx| {
+                crate::activity::set_shows_listening(!shows_song);
+                cx.notify();
+            })))
+            .child(song);
+        div().flex().flex_col().gap(px(16.)).child(playing).child(listening).into_any_element()
+    }
+
     fn settings_appearance(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let mode = theme::mode(cx);
@@ -664,6 +719,7 @@ impl NookApp {
             .child(div().text_size(px(14.)).child(format!("Version {} · the native desktop app", env!("CARGO_PKG_VERSION"))))
             .child(note("Chat, voice and screens, wire-compatible with the web and Electron apps.", cx))
             .child(note(&format!("Your data on this computer: {dir}"), cx))
+            .child(div().flex().child(button("whats-new", "What’s new", Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| this.show_all_changes(cx)))))
             .child(switch_row("tray-close", "Close to the tray", "Close keeps Nook running in the tray. Quit it from the tray icon.", crate::tray::keeps_in_tray(), cx).on_click(cx.listener(|_, _, _, cx| {
                 crate::tray::set_keeps_in_tray(!crate::tray::keeps_in_tray());
                 cx.notify();

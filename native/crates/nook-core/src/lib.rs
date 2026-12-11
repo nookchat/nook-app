@@ -31,5 +31,6 @@ pub mod rt;
 pub mod server;
 pub mod space;
 pub mod store;
+pub mod templates;
 pub mod text_merge;
 pub mod words;

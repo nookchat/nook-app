@@ -250,7 +250,7 @@ impl NookApp {
         let hint = if !can {
             Some("Your level cannot use the soundboard.")
         } else if sounds.is_empty() {
-            Some("Nobody has added a sound here yet. Add one from a sound or video file.")
+            Some("Nobody has added a sound here yet. Add one from a sound or video file, or a YouTube link.")
         } else if keeping {
             Some("Press a sound or a group to rename it, move it or take it off.")
         } else if !in_voice {

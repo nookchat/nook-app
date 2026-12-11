@@ -209,6 +209,16 @@ fn swap(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Starts the new version and closes this one.
 pub fn restart(cx: &mut gpui::App) {
     let Some(exe) = std::env::current_exe().ok().and_then(|e| installed(&e)) else { return };
+    start_from(exe, cx);
+}
+
+/// This app again, from the start, wherever it runs from.
+pub fn start_again(cx: &mut gpui::App) {
+    let Ok(exe) = std::env::current_exe() else { return cx.quit() };
+    start_from(installed(&exe).unwrap_or(exe), cx);
+}
+
+fn start_from(exe: std::path::PathBuf, cx: &mut gpui::App) {
     nook_core::registry::stop_all();
     crate::tray::remove();
     // A Mac starts an app bundle through `open`; -n starts it though this one still runs.

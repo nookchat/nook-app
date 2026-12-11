@@ -2,6 +2,20 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+/// A shortcut's key with Ctrl, or Command on a Mac.
+#[macro_export]
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
+mod account;
+mod activity;
 mod app;
 mod calls;
 mod cameras;
@@ -14,11 +28,14 @@ mod gif;
 mod media;
 mod commands;
 mod cues;
+mod keep_awake;
 mod logfile;
+mod note_cursors;
 mod notes;
 mod notify;
 mod outbox;
 mod picture;
+mod profile_card;
 mod settings;
 mod share;
 mod space_settings;
@@ -27,14 +44,17 @@ mod status;
 mod typing;
 mod side;
 mod sounds;
+mod youtube;
 mod stage;
 mod theme;
 mod tldraw;
 mod whiteboard;
+mod tour;
 mod tray;
 mod update;
 mod viewer;
 mod views;
+mod whats_new;
 mod voice_notes;
 mod widgets;
 
@@ -78,6 +98,7 @@ fn main() {
         logfile::start();
         notify::register();
         update::start();
+        activity::start();
         load_fonts(cx);
         theme::init(cx);
         widgets::input::bind_keys(cx);
@@ -97,6 +118,11 @@ fn main() {
             },
             |window, cx| {
                 let view = cx.new(|cx| app::NookApp::new(window, cx));
+                view.update(cx, |this, cx| {
+                    if this.welcomed {
+                        this.whats_new_after_start(cx);
+                    }
+                });
                 // Close puts the window away in the tray, as the Electron app does.
                 tray::start(window);
                 window.on_window_should_close(cx, |window, _| {

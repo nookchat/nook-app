@@ -29,6 +29,8 @@ pub struct OpenNote {
     dirty_since: Option<Instant>,
     /// Which change to the editor this is, so a pause is counted from the last one.
     typed: u64,
+    /// The box has had the focus since the note opened: before that, there is no cursor to show.
+    touched: bool,
 }
 
 fn find(space: &Space, id: &str) -> Option<NoteInfo> {
@@ -46,7 +48,7 @@ impl NookApp {
         self.open_board = None;
         let Some(note) = find(space, &id) else { return };
         self.note_editor.update(cx, |f, cx| f.set_text(note.text.clone(), cx));
-        self.open_note = Some(OpenNote { room: space.room.id.clone(), id, base: note.version.clone(), was: note.text.clone(), dirty_since: None, typed: 0 });
+        self.open_note = Some(OpenNote { room: space.room.id.clone(), id, base: note.version.clone(), was: note.text.clone(), dirty_since: None, typed: 0, touched: false });
         self.side = None;
         crate::widgets::input::focus(&self.note_editor, window, cx);
         cx.notify();
@@ -117,6 +119,31 @@ impl NookApp {
         }
     }
 
+    /// Tells the space where the cursor is in the open note, or that the note closed.
+    pub fn tell_note_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.open_note.as_ref().map(|n| (n.room.clone(), n.id.clone()));
+        // A note closed, or one in another space opened: the space it was in hears it closed.
+        if let Some(was) = self.note_cursor_room.clone() {
+            if open.as_ref().is_none_or(|(room, _)| *room != was) {
+                if let Some(space) = nook_core::registry::get(&was) {
+                    crate::note_cursors::say(&space, None, None);
+                }
+                self.note_cursor_room = None;
+            }
+        }
+        let Some((room, id)) = open else { return };
+        let Some(space) = nook_core::registry::get(&room) else { return };
+        let editor = self.note_editor.read(cx);
+        let focused = editor.focus_handle_ref().is_focused(window);
+        let (anchor, head) = editor.selection();
+        let text = editor.text();
+        let places = (crate::note_cursors::units_of(text, anchor), crate::note_cursors::units_of(text, head));
+        let Some(open) = self.open_note.as_mut() else { return };
+        open.touched |= focused;
+        crate::note_cursors::say(&space, Some(&id), open.touched.then_some(places));
+        self.note_cursor_room = Some(room);
+    }
+
     /// Makes a note with this title and opens it.
     pub fn make_note(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(space) = self.space() else { return };
@@ -157,6 +184,27 @@ impl NookApp {
             let names: Vec<(String, String)> = chat.log.names().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             (names, chat.me.clone())
         };
+        // The others in this note, each in their own colour.
+        let others: Vec<crate::widgets::input::OtherCursor> = crate::note_cursors::in_note(space, &id, &me)
+            .into_iter()
+            .filter(|(_, s, _)| *s >= 0)
+            .map(|(key, s, e)| {
+                let name = names.iter().find(|(k, _)| *k == key).map(|(_, n)| n.clone()).unwrap_or_else(|| key.chars().take(8).collect());
+                let hue = crate::theme::Theme::hue_of(&key) / 360.0;
+                crate::widgets::input::OtherCursor {
+                    start: crate::note_cursors::byte_of(&text, s),
+                    end: crate::note_cursors::byte_of(&text, e),
+                    colour: gpui::hsla(hue, 0.62, if t.dark { 0.6 } else { 0.45 }, 1.0),
+                    name: name.into(),
+                }
+            })
+            .collect();
+        if self.note_editor.read(cx).others != others {
+            self.note_editor.update(cx, |f, cx| {
+                f.others = others;
+                cx.notify();
+            });
+        }
         let blocks = Reader { names: &names, me: &me }.blocks(&text);
         let mut reading = div().flex().flex_col().gap(px(10.));
         let opened = std::collections::HashSet::new();

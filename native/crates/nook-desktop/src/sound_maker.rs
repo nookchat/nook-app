@@ -57,6 +57,11 @@ pub struct SoundMaker {
     pub emoji: Entity<TextInput>,
     trouble: Option<String>,
     sending: bool,
+    /// Nothing picked yet: the maker asks for a file or a YouTube link.
+    choosing: bool,
+    pub link: Entity<TextInput>,
+    /// Getting a YouTube video's sound.
+    fetching: bool,
 }
 
 /// A sound or group being changed.
@@ -115,42 +120,114 @@ pub fn may_change(space: &Space, maker: &str) -> bool {
 }
 
 impl NookApp {
-    /// Asks for a sound file, then opens the maker on it.
+    /// Opens the maker, which asks for a file or a YouTube link.
     pub fn add_sound(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(space) = self.space() else { return };
         if !space.chat.lock().can("soundboard") {
             return self.say("Your level cannot use the soundboard.", cx);
         }
-        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Make a sound from this".into()) });
-        let room = space.room.id.clone();
-        let _ = window;
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = asked.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |this, cx| this.open_maker(room, path, cx));
-        })
-        .detach();
-    }
-
-    fn open_maker(&mut self, room: String, path: std::path::PathBuf, cx: &mut Context<Self>) {
-        let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let name = cx.new(|cx| {
             let mut i = TextInput::new(cx, "Name it");
             i.max_len = Some(24);
             i
         });
-        let label: String = stem.replace(['_', '-'], " ").chars().take(24).collect();
-        name.update(cx, |f, cx| f.set_text(label.trim().to_string(), cx));
         let emoji = cx.new(|cx| {
             let mut i = TextInput::new(cx, "🔊");
             i.max_len = Some(16);
             i
         });
-        self.board.maker = Some(SoundMaker { room, file_name, samples: None, duration: 0.0, start: 0.0, end: 0.0, view_from: 0.0, grab: None, group: String::new(), name, emoji, trouble: None, sending: false });
+        let link = cx.new(|cx| TextInput::new(cx, "https://youtube.com/watch?v=…"));
+        cx.subscribe(&link, |this, _, ev: &crate::widgets::input::InputEvent, cx| {
+            if matches!(ev, crate::widgets::input::InputEvent::Submit) {
+                this.fetch_youtube(cx);
+            }
+        })
+        .detach();
+        crate::widgets::input::focus(&link, window, cx);
+        self.board.maker = Some(SoundMaker {
+            room: space.room.id.clone(),
+            file_name: String::new(),
+            samples: None,
+            duration: 0.0,
+            start: 0.0,
+            end: 0.0,
+            view_from: 0.0,
+            grab: None,
+            group: String::new(),
+            name,
+            emoji,
+            trouble: None,
+            sending: false,
+            choosing: true,
+            link,
+            fetching: false,
+        });
+        cx.notify();
+    }
+
+    /// Asks for a sound file, then opens it in the maker.
+    fn choose_sound_file(&mut self, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Make a sound from this".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let read = cx.background_executor().spawn(async move { std::fs::read(&path).map_err(|_| "That file could not be read.".to_string()) });
+                this.open_sound(file_name, stem, 0.0, read, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Gets the sound of the YouTube link typed in, then opens it in the maker.
+    fn fetch_youtube(&mut self, cx: &mut Context<Self>) {
+        let Some(maker) = self.board.maker.as_mut() else { return };
+        if maker.fetching || !maker.choosing {
+            return;
+        }
+        let Some(url) = crate::youtube::link(maker.link.read(cx).text()) else {
+            maker.trouble = Some("That is not a YouTube link.".into());
+            cx.notify();
+            return;
+        };
+        maker.fetching = true;
+        maker.trouble = None;
+        cx.notify();
+        let at = crate::youtube::start(&url);
+        let got = cx.background_executor().spawn(async move { crate::youtube::audio(&url) });
+        cx.spawn(async move |this, cx| {
+            let got = got.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(maker) = this.board.maker.as_mut() else { return };
+                maker.fetching = false;
+                match got {
+                    Ok((title, bytes)) => {
+                        let ready = cx.background_executor().spawn(async move { Ok(bytes) });
+                        this.open_sound(title.clone(), title, at, ready, cx);
+                    }
+                    Err(why) => {
+                        maker.trouble = Some(why);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a sound's bytes in the maker, its part starting at `at` seconds.
+    fn open_sound(&mut self, file_name: String, stem: String, at: f32, bytes: gpui::Task<Result<Vec<u8>, String>>, cx: &mut Context<Self>) {
+        let Some(maker) = self.board.maker.as_mut() else { return };
+        maker.choosing = false;
+        maker.file_name = file_name;
+        maker.trouble = None;
+        let label: String = stem.replace(['_', '-'], " ").chars().take(24).collect();
+        maker.name.update(cx, |f, cx| f.set_text(label.trim().to_string(), cx));
         cx.notify();
         let opened = cx.background_executor().spawn(async move {
-            let bytes = std::fs::read(&path).map_err(|_| "That file could not be read.".to_string())?;
+            let bytes = bytes.await?;
             if bytes.len() > board::SOURCE_MOST_BYTES {
                 return Err(format!("Nook opens a sound of up to {} MB. That one is bigger.", board::SOURCE_MOST_BYTES / 1024 / 1024));
             }
@@ -168,8 +245,10 @@ impl NookApp {
                 match opened {
                     Ok(samples) => {
                         maker.duration = samples.len() as f32 / nook_media::audio::RATE as f32;
-                        maker.end = maker.duration.min(MOST);
+                        maker.start = at.clamp(0.0, maker.duration);
+                        maker.end = (maker.start + MOST).min(maker.duration);
                         maker.samples = Some(samples);
+                        maker.follow();
                     }
                     Err(why) => maker.trouble = Some(why),
                 }
@@ -324,9 +403,36 @@ impl NookApp {
             .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(22.)).child("Add a sound"))
-            .child(div().text_size(px(13.)).text_color(t.text_muted).truncate().child(m.file_name.clone()));
+            .when(!m.file_name.is_empty(), |c| c.child(div().text_size(px(13.)).text_color(t.text_muted).truncate().child(m.file_name.clone())));
 
         match &m.samples {
+            None if m.choosing => {
+                let link_focused = m.link.read(cx).focus_handle_ref().is_focused(window);
+                card = card
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(button("maker-file", "Choose a file", Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| this.choose_sound_file(cx))))
+                            .child(div().text_size(px(13.)).text_color(t.text_muted).child("A sound, or a video: Nook keeps its sound.")),
+                    )
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_secondary).child("Or a YouTube link"))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(div().flex_1().child(field_frame(link_focused, cx).child(m.link.clone())))
+                            .child(
+                                button("maker-youtube", if m.fetching { "Getting…" } else { "Get the sound" }, Kind::Secondary, cx)
+                                    .when(m.fetching, |b| b.opacity(0.6))
+                                    .on_click(cx.listener(|this, _, _, cx| this.fetch_youtube(cx))),
+                            ),
+                    )
+                    .when(m.fetching, |c| {
+                        c.child(div().text_size(px(13.)).text_color(t.text_muted).child("Getting the sound from YouTube… The first time takes longer: Nook also gets yt-dlp, which does the work."))
+                    });
+            }
             None if m.trouble.is_none() => {
                 card = card.child(div().h(px(120.)).flex().items_center().justify_center().text_color(t.text_muted).child("Opening the sound…"));
             }

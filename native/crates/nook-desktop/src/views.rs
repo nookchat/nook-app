@@ -15,7 +15,10 @@ use crate::theme::{self, theme, Mode, DISPLAY};
 use crate::widgets::{avatar, bar_face, button, field_frame, ghost, icon, icon_button, label, pill, presence_dot, Kind};
 
 impl NookApp {
-    pub fn render_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let (Some(at), false) = (self.tour_at, self.has_account) {
+            return self.render_tour(at, cx);
+        }
         let t = theme(cx);
         let needs_server = nook_core::book::known_servers().is_empty();
         let name_focused = self.welcome_name.read(cx).focus_handle_ref().is_focused(window);
@@ -95,7 +98,7 @@ impl NookApp {
                     crate::widgets::input::focus(&this.welcome_name, window, cx);
                 })));
         }
-        div().id("welcome").size_full().flex().items_center().justify_center().overflow_y_scroll().bg(t.surface_0).child(card)
+        div().id("welcome").size_full().flex().items_center().justify_center().overflow_y_scroll().bg(t.surface_0).child(card).into_any_element()
     }
 
     pub fn finish_welcome_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1294,11 +1297,16 @@ impl NookApp {
         let (title, about, go): (String, String, Option<&str>) = match &dialog {
             Dialog::Join => ("Join a space".into(), "Paste the invite link somebody sent you.".into(), Some("Join")),
             Dialog::Password { .. } => ("This space is locked".into(), "It needs its password as well as its link.".into(), Some("Open")),
-            Dialog::Make => ("Make a space".into(), "Give it a name. You can change it later.".into(), Some("Make it")),
+            Dialog::Make => ("Make a space".into(), "Pick where to start, and give it a name. You can change all of it later.".into(), Some(if self.getting_template { "Getting it…" } else { "Make it" })),
             Dialog::Settings => ("Settings".into(), String::new(), Some("Save")),
             Dialog::NewChannel { voice } => (if *voice { "New voice channel".into() } else { "New channel".into() }, String::new(), Some("Make it")),
             Dialog::Topic => ("Channel topic".into(), "A line about what goes here.".into(), Some("Save")),
             Dialog::Invite => ("Invite people".into(), "Anyone with this link can join. Send it somewhere private.".into(), None),
+            Dialog::DeleteAccount => (
+                "Delete your account?".into(),
+                "Your account goes from this computer, your other devices and your servers: your list of spaces and your settings. Your name in every space becomes Deleted user. Messages you sent stay where people can read them. It cannot be undone, and a backup file of it stops working.".into(),
+                Some(if self.deleting_account { "Deleting…" } else { "Delete account" }),
+            ),
             Dialog::LeaveSpace => ("Leave this space?".into(), "It goes from your list on every device. You can come back with its link.".into(), Some("Leave")),
             Dialog::Profile(_) => (String::new(), String::new(), None),
             Dialog::NewNote => ("New note".into(), "What should the note be called?".into(), Some("Make it")),
@@ -1331,7 +1339,42 @@ impl NookApp {
             card = card.child(div().text_color(t.text_secondary).text_size(px(14.)).child(about));
         }
         match &dialog {
-            Dialog::Join | Dialog::Password { .. } | Dialog::Make | Dialog::NewChannel { .. } | Dialog::Topic | Dialog::NewNote | Dialog::StatusWords | Dialog::RenameNote | Dialog::NewBoard | Dialog::RenameBoard | Dialog::BoardWords => {
+            Dialog::Make => {
+                let caption = |text: &'static str| div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_secondary).child(text);
+                let picked = self.make_template;
+                let mut grid = div().flex().flex_wrap().gap(px(8.));
+                for template in nook_core::templates::TEMPLATES {
+                    let on = template.id == picked;
+                    grid = grid.child(
+                        div()
+                            .id(SharedString::from(format!("tpl-{}", template.id)))
+                            .w(px(214.))
+                            .p(px(10.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(if on { t.accent } else { t.border })
+                            .bg(if on { t.accent_soft } else { t.surface_2 })
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(t.border_strong))
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(template.title))
+                            .child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text_muted).child(template.about))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.make_template = template.id;
+                                let hint = if template.id == "scratch" { "Name your space" } else { template.example };
+                                this.field_a.update(cx, |f, cx| f.set_placeholder(hint.to_string(), cx));
+                                cx.notify();
+                            })),
+                    );
+                }
+                card = card
+                    .w(px(500.))
+                    .child(grid)
+                    .child(caption("Its name"))
+                    .child(field_frame(a_focused, cx).child(self.field_a.clone()))
+                    .child(caption("Or bring a Discord server's channels and roles, from its template link"))
+                    .child(field_frame(b_focused, cx).child(self.field_b.clone()));
+            }
+            Dialog::Join | Dialog::Password { .. } | Dialog::NewChannel { .. } | Dialog::Topic | Dialog::NewNote | Dialog::StatusWords | Dialog::RenameNote | Dialog::NewBoard | Dialog::RenameBoard | Dialog::BoardWords => {
                 card = card.child(field_frame(a_focused, cx).child(self.field_a.clone()));
             }
             Dialog::Poll => {
@@ -1354,7 +1397,7 @@ impl NookApp {
                 let has_picture = !picture.is_empty();
                 let has_cover = !cover.is_empty();
                 let strip = match crate::widgets::picture(&cover) {
-                    Some(image) => gpui::img(image).w_full().h(px(92.)).rounded(px(12.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                    Some(image) => div().w_full().h(px(92.)).rounded(px(12.)).overflow_hidden().child(gpui::img(image).size_full().rounded(px(12.)).object_fit(gpui::ObjectFit::Cover)).into_any_element(),
                     None => div()
                         .w_full()
                         .h(px(92.))
@@ -1418,15 +1461,19 @@ impl NookApp {
             }
             Dialog::Profile(key) => {
                 if let Some(space) = self.space() {
-                    let (name, picture, role, me_key) = {
-                        let chat = space.chat.lock();
-                        (chat.log.names().get(key).cloned().unwrap_or_default(), chat.log.avatars().get(key).cloned().unwrap_or_default(), chat.log.role_of(key), chat.me.clone())
-                    };
+                    let me_key = space.chat.lock().me.clone();
                     let who = key.clone();
+                    let mine = *key == me_key;
                     card = card
-                        .child(div().flex().items_center().gap(px(16.)).child(avatar(key, &name, &picture, 72., cx)).child(
-                            div().flex().flex_col().child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(22.)).child(name.clone())).child(div().text_size(px(13.)).text_color(t.text_muted).child(if role.is_empty() { "Member".to_string() } else { role })),
-                        ))
+                        .max_h(window.viewport_size().height - px(48.))
+                        .overflow_y_scroll()
+                        .child(self.render_profile_card(&space, key, cx))
+                        .when(mine, |c| {
+                            c.child(button("edit-profile", "Edit profile", Kind::Secondary, cx).on_click(cx.listener(|this, _, window, cx| {
+                                this.dialog = None;
+                                this.open_settings(Some("profile"), window, cx);
+                            })))
+                        })
                         .when(*key != me_key, |c| {
                             c.child(button("dm", "Message", Kind::Accent, cx).on_click(cx.listener(move |this, _, window, cx| {
                                 this.dialog = None;
@@ -1438,10 +1485,10 @@ impl NookApp {
                     }
                 }
             }
-            Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard => {}
+            Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard | Dialog::DeleteAccount => {}
         }
         card = card.children(self.error.clone().map(|e| div().text_size(px(14.)).text_color(t.danger).child(e)));
-        let danger = matches!(dialog, Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard);
+        let danger = matches!(dialog, Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard | Dialog::DeleteAccount);
         card = card.child(
             div()
                 .flex()
