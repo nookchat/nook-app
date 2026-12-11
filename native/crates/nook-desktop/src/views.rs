@@ -461,11 +461,12 @@ impl NookApp {
             .child(self.render_rail(&space, &channel, cx))
             .child({
                 let stage = self.render_stage(&space, window, cx);
-                div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(self.render_chat(&space, &channel, window, cx)).children(self.render_emoji_panel(cx)).children(self.render_gif_panel(cx))
+                let main = if self.note_in(&space).is_some() { self.render_note(&space, window, cx) } else { self.render_chat(&space, &channel, window, cx).into_any_element() };
+                div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(main).children(self.render_emoji_panel(cx)).children(self.render_gif_panel(cx))
             })
             .map(|d| match self.side.clone() {
                 Some(side) => d.child(self.render_side(&space, side, window, cx)),
-                None if self.show_members && !channel.starts_with('@') => d.child(self.render_members(&space, cx).into_any_element()),
+                None if self.show_members && !channel.starts_with('@') && self.note_in(&space).is_none() => d.child(self.render_members(&space, cx).into_any_element()),
                 None => d,
             })
     }
@@ -508,7 +509,7 @@ impl NookApp {
         let mut rail = div().id("channels").flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
         rail = rail.child(self.rail_heading("Text", may_make.then_some(false), cx));
         for c in text {
-            let picked = c.name == channel;
+            let picked = c.name == channel && self.note_in(space).is_none();
             let u = unread.get(&c.name);
             let news = u.is_some_and(|u| u.count > 0) && !picked;
             let go = c.name.clone();
@@ -627,14 +628,42 @@ impl NookApp {
                 );
             }
         }
-        rail = rail.child(self.rail_heading("Notes", Some(false).filter(|_| false), cx));
+        rail = rail.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pt(px(20.))
+                .pb(px(4.))
+                .pl(px(8.))
+                .pr(px(6.))
+                .min_h(px(40.))
+                .child(div().font_family(DISPLAY).text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(t.text_secondary).child("Notes"))
+                .child(
+                    div()
+                        .id("add-note")
+                        .size(px(28.))
+                        .my(px(-6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .rounded(px(6.))
+                        .hover(move |s| s.bg(t.hover()))
+                        .child(icon("plus", 18., t.text_secondary))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::NewNote, window, cx))),
+                ),
+        );
+        let open_note = self.note_in(space);
         for note in notes.iter() {
             let title = if note.title.is_empty() { "Untitled".to_string() } else { note.title.clone() };
+            let picked = open_note.as_deref() == Some(note.id.as_str());
+            let (go_space, go_id) = (space.clone(), note.id.clone());
             rail = rail.child(
-                self.rail_row(SharedString::from(format!("note-{}", note.id)), false, false, cx)
-                    .child(icon("file", 16., t.text_secondary.opacity(0.75)))
+                self.rail_row(SharedString::from(format!("note-{}", note.id)), picked, false, cx)
+                    .child(icon("file", 16., if picked { t.on_accent } else { t.text_secondary.opacity(0.75) }))
                     .child(div().flex_1().min_w_0().truncate().child(title))
-                    .on_click(cx.listener(|this, _, _, cx| this.say("Notes are coming to the desktop app soon.", cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_note_page(&go_space, go_id.clone(), window, cx))),
             );
         }
         if !directs.is_empty() {
@@ -1186,6 +1215,9 @@ impl NookApp {
             Dialog::Invite => ("Invite people".into(), "Anyone with this link can join. Send it somewhere private.".into(), None),
             Dialog::LeaveSpace => ("Leave this space?".into(), "It goes from your list on every device. You can come back with its link.".into(), Some("Leave")),
             Dialog::Profile(_) => (String::new(), String::new(), None),
+            Dialog::NewNote => ("New note".into(), "What should the note be called?".into(), Some("Make it")),
+            Dialog::RenameNote => ("Rename the note".into(), String::new(), Some("Save")),
+            Dialog::DeleteNote => ("Delete this note?".into(), "It goes for everybody in this space.".into(), Some("Delete")),
         };
         let mut card = div()
             .id("dialog")
@@ -1207,7 +1239,7 @@ impl NookApp {
             card = card.child(div().text_color(t.text_secondary).text_size(px(14.)).child(about));
         }
         match &dialog {
-            Dialog::Join | Dialog::Password { .. } | Dialog::Make | Dialog::NewChannel { .. } | Dialog::Topic => {
+            Dialog::Join | Dialog::Password { .. } | Dialog::Make | Dialog::NewChannel { .. } | Dialog::Topic | Dialog::NewNote | Dialog::RenameNote => {
                 card = card.child(field_frame(a_focused, cx).child(self.field_a.clone()));
             }
             Dialog::Settings => {
@@ -1306,10 +1338,10 @@ impl NookApp {
                     }
                 }
             }
-            Dialog::LeaveSpace => {}
+            Dialog::LeaveSpace | Dialog::DeleteNote => {}
         }
         card = card.children(self.error.clone().map(|e| div().text_size(px(14.)).text_color(t.danger).child(e)));
-        let danger = matches!(dialog, Dialog::LeaveSpace);
+        let danger = matches!(dialog, Dialog::LeaveSpace | Dialog::DeleteNote);
         card = card.child(
             div()
                 .flex()

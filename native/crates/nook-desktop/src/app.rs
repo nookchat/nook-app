@@ -49,6 +49,9 @@ pub enum Dialog {
     Invite,
     LeaveSpace,
     Profile(String),
+    NewNote,
+    RenameNote,
+    DeleteNote,
 }
 
 /// What the message list is drawing, so it is only rebuilt when that changes.
@@ -87,6 +90,9 @@ pub struct NookApp {
     pub space_menu: bool,
     /// The screens on the stage, as gpui holds their pictures.
     pub stage: crate::stage::Shown,
+    /// The note open, and the box its markdown is written in.
+    pub open_note: Option<crate::notes::OpenNote>,
+    pub note_editor: Entity<TextInput>,
     /// The GIF picker, while open, and what is typed to look for.
     pub gifs: Option<crate::gif::GifPicker>,
     pub gif_search: Entity<TextInput>,
@@ -166,6 +172,14 @@ impl NookApp {
         });
         let welcome_server = cx.new(|cx| TextInput::new(cx, "https://your-server.example"));
         let field_a = cx.new(|cx| TextInput::new(cx, ""));
+        let note_editor = cx.new(|cx| {
+            let mut i = TextInput::new(cx, "# A heading\n\nWrite in markdown. Everybody in this space can read and change it.").multiline();
+            i.max_len = Some(60_000);
+            // A note grows with what is in it, and Enter starts a new line.
+            i.max_lines = 1_000_000;
+            i.enter_is_newline = true;
+            i
+        });
         let gif_search = cx.new(|cx| TextInput::new(cx, "Search GIFs"));
         let home_join = cx.new(|cx| TextInput::new(cx, "Paste an invite link or code"));
         let link_input = cx.new(|cx| TextInput::new(cx, "Paste the link or code from your other device"));
@@ -204,6 +218,11 @@ impl NookApp {
             }
             InputEvent::Escape => this.close_gifs(cx),
             _ => {}
+        }));
+        subs.push(cx.subscribe_in(&note_editor, window, |this, _, event: &InputEvent, _, cx| {
+            if *event == InputEvent::Changed {
+                this.note_typed(cx);
+            }
         }));
         subs.push(cx.subscribe_in(&home_join, window, |this, _, event: &InputEvent, window, cx| {
             if *event == InputEvent::Submit {
@@ -384,6 +403,8 @@ impl NookApp {
             show_members: true,
             space_menu: false,
             stage: Default::default(),
+            open_note: None,
+            note_editor,
             gifs: None,
             gif_search,
             gif_typed: 0,
@@ -781,6 +802,8 @@ impl NookApp {
     }
 
     pub fn pick_channel(&mut self, channel: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_note_now(cx);
+        self.open_note = None;
         if let Page::Space(room) = &self.page {
             self.picked.insert(room.clone(), channel);
         }
@@ -803,6 +826,11 @@ impl NookApp {
             Dialog::Make => ("Name your space", String::new(), ""),
             Dialog::Settings => ("Your name", me::display_name(), "https://your-server.example"),
             Dialog::NewChannel { .. } => ("new-channel", String::new(), ""),
+            Dialog::NewNote => ("Untitled", String::new(), ""),
+            Dialog::RenameNote => ("Untitled", self.space().and_then(|s| {
+                let id = self.note_in(&s)?;
+                s.chat.lock().log.notes().iter().find(|n| n.id == id).map(|n| n.title.clone())
+            }).unwrap_or_default(), ""),
             Dialog::Topic => ("What this channel is for", self.space().map(|s| {
                 let ch = self.channel_in(&s);
                 s.chat.lock().log.channel_list(false).into_iter().find(|c| c.name == ch).map(|c| c.topic).unwrap_or_default()
@@ -928,6 +956,18 @@ impl NookApp {
                 self.close_dialog(window, cx);
             }
             Some(Dialog::LeaveSpace) => self.leave_space(window, cx),
+            Some(Dialog::NewNote) => {
+                self.close_dialog(window, cx);
+                self.make_note(&a, window, cx);
+            }
+            Some(Dialog::RenameNote) => {
+                self.close_dialog(window, cx);
+                self.rename_note(&a, cx);
+            }
+            Some(Dialog::DeleteNote) => {
+                self.close_dialog(window, cx);
+                self.delete_note(cx);
+            }
             _ => self.close_dialog(window, cx),
         }
     }

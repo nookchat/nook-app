@@ -11,6 +11,7 @@ mod gif;
 mod media;
 mod cues;
 mod logfile;
+mod notes;
 mod notify;
 mod outbox;
 mod picture;

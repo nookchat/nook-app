@@ -917,7 +917,7 @@ impl NookApp {
         card.child(div().text_size(px(12.)).text_color(t.text_muted).child(if poll.total == 1 { "1 vote".to_string() } else { format!("{} votes", poll.total) })).into_any_element()
     }
 
-    fn render_block(&mut self, id: &str, bi: usize, block: Block, t: &Theme, opened: &std::collections::HashSet<usize>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_block(&mut self, id: &str, bi: usize, block: Block, t: &Theme, opened: &std::collections::HashSet<usize>, cx: &mut Context<Self>) -> AnyElement {
         let key = |n: usize| SharedString::from(format!("b-{id}-{bi}-{n}"));
         match block {
             Block::Para(rich) => self.clickable(key(0), &rich, t, opened, id, cx),
