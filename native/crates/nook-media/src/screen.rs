@@ -454,7 +454,8 @@ impl Screens {
     }
 
     pub fn stop_watching(&self, sharer: &str) {
-        if let Some(link) = self.0.watching.lock().remove(sharer) {
+        let taken = self.0.watching.lock().remove(sharer);
+        if let Some(link) = taken {
             link.close();
         }
         self.0.announce();
@@ -567,7 +568,8 @@ impl Screens {
                 if !inner.may_watch(&env.from, host.channel.as_deref()) {
                     return;
                 }
-                if let Some(old) = host.watchers.lock().remove(&env.from) {
+                let taken = host.watchers.lock().remove(&env.from);
+                if let Some(old) = taken {
                     old.close();
                 }
                 let me = inner.clone();
@@ -638,11 +640,14 @@ impl Screens {
                 });
             }
             "bye" => {
-                if let Some(link) = inner.watching.lock().remove(&env.from) {
+                let taken = inner.watching.lock().remove(&env.from);
+                if let Some(link) = taken {
                     link.close();
                 }
-                if let Some(host) = inner.host.lock().clone() {
-                    if let Some(link) = host.watchers.lock().remove(&env.from) {
+                let taken = inner.host.lock().clone();
+                if let Some(host) = taken {
+                    let taken = host.watchers.lock().remove(&env.from);
+                    if let Some(link) = taken {
                         link.close();
                     }
                 }
@@ -652,7 +657,8 @@ impl Screens {
                 // A sharer who stopped: the picture of them goes.
                 let still = env.data_object().get("sharing").is_some_and(|s| !s.is_null() && *s != Value::Bool(false));
                 if !still {
-                    if let Some(link) = inner.watching.lock().remove(&env.from) {
+                    let taken = inner.watching.lock().remove(&env.from);
+                    if let Some(link) = taken {
                         link.close();
                         inner.tell();
                     }
@@ -691,7 +697,8 @@ impl ScreensInner {
     }
 
     async fn ice(&self) -> Ice {
-        if let Some(ice) = self.ice.lock().clone() {
+        let taken = self.ice.lock().clone();
+        if let Some(ice) = taken {
             return ice;
         }
         let server = self.space.upgrade().map(|s| s.server.clone()).unwrap_or_default();

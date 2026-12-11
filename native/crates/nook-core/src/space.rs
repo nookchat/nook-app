@@ -260,7 +260,8 @@ impl Space {
         if !events.is_empty() {
             self.channel.put(&events);
             if voice_too {
-                if let Some(voice) = self.voice.lock().clone() {
+                let taken = self.voice.lock().clone();
+                if let Some(voice) = taken {
                     voice.recheck_talk();
                 }
             }
@@ -340,7 +341,8 @@ impl Space {
         let mut extra = Map::new();
         extra.insert("key".into(), json!(identity().pubkey));
         extra.extend(self.state.lock().extras.clone());
-        if let Some(voice) = self.voice.lock().clone() {
+        let taken = self.voice.lock().clone();
+        if let Some(voice) = taken {
             extra.extend(voice.extras());
         }
         self.mesh.lock().announce(&self.bus, extra);
@@ -701,7 +703,8 @@ impl Space {
                 self.bus.send("ring-stop", Some(&session), Some(json!({ "call": call.id })));
             }
         }
-        if let Some(voice) = self.voice.lock().clone() {
+        let taken = self.voice.lock().clone();
+        if let Some(voice) = taken {
             if voice.channel().as_deref() == Some(call.channel.as_str()) {
                 voice.leave();
             }
@@ -811,7 +814,8 @@ impl Space {
             self.end_call("");
             return;
         }
-        if let Some(voice) = self.voice.lock().clone() {
+        let taken = self.voice.lock().clone();
+        if let Some(voice) = taken {
             voice.leave();
         }
     }
@@ -836,7 +840,8 @@ impl Space {
         match event {
             MeshEvent::Peers => {
                 let here: HashSet<String> = self.peers().into_iter().map(|p| p.id).collect();
-                if let Some(voice) = self.voice.lock().clone() {
+                let taken = self.voice.lock().clone();
+                if let Some(voice) = taken {
                     voice.prune(&here);
                 }
                 self.tell(SpaceNotice::Peers);
@@ -889,7 +894,8 @@ impl Space {
             }
         }
         self.end_call("");
-        if let Some(voice) = self.voice.lock().take() {
+        let taken = self.voice.lock().take();
+        if let Some(voice) = taken {
             voice.leave();
         }
         self.mesh.lock().stop(&self.bus);
@@ -910,7 +916,8 @@ impl ChannelEvents for Space {
         self.keys_changed();
         let kinds: HashSet<&str> = fresh.iter().map(|e| e.kind.as_str()).collect();
         if kinds.contains("channel") || kinds.contains("role") || kinds.contains("level") {
-            if let Some(voice) = self.voice.lock().clone() {
+            let taken = self.voice.lock().clone();
+            if let Some(voice) = taken {
                 voice.recheck_talk();
             }
         }

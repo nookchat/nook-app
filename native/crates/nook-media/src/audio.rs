@@ -463,7 +463,8 @@ pub fn stop() {
     if TESTING.load(Ordering::SeqCst) {
         return;
     }
-    if let Some(engine) = ENGINE.lock().take() {
+    let taken = ENGINE.lock().take();
+    if let Some(engine) = taken {
         engine.streams.lock().store(true, Ordering::SeqCst);
     }
 }
