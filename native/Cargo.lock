@@ -3733,6 +3733,7 @@ dependencies = [
  "nook-media",
  "once_cell",
  "parking_lot",
+ "raw-window-handle",
  "regex",
  "reqwest",
  "rust-embed",

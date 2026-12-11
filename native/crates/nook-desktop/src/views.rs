@@ -906,7 +906,8 @@ impl NookApp {
         };
         let maximized = window.is_maximized();
         // The glyph lights with the button it is in.
-        let glyph_button = |id: &'static str, glyph: &'static str, area: gpui::WindowControlArea, close: bool| {
+        // Plain buttons, not Windows' own: its caption buttons lose the click to the drag strip.
+        let glyph_button = |id: &'static str, glyph: &'static str, close: bool| {
             let group = SharedString::from(format!("winctl-{id}"));
             let normal = t.text_secondary;
             let lit: gpui::Hsla = if close { gpui::white() } else { t.text_primary };
@@ -920,7 +921,8 @@ impl NookApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .window_control_area(area)
+                // In front of the strip that drags the window, or Windows takes the click for a drag.
+                .occlude()
                 .hover(move |s| s.bg(hover_bg))
                 .child(gpui::svg().path(SharedString::from(format!("icons/{glyph}.svg"))).size(px(10.)).text_color(normal).group_hover(group, move |s| s.text_color(lit)))
         };
@@ -961,6 +963,7 @@ impl NookApp {
                     Some(
                         div()
                             .id("update-pill")
+                            .occlude()
                             .relative()
                             .mr(px(8.))
                             .px(px(10.))
@@ -985,9 +988,15 @@ impl NookApp {
                     .relative()
                     .h_full()
                     .flex()
-                    .child(glyph_button("win-min", "win-min", gpui::WindowControlArea::Min, false))
-                    .child(glyph_button("win-max", if maximized { "win-restore" } else { "win-max" }, gpui::WindowControlArea::Max, false))
-                    .child(glyph_button("win-close", "win-close", gpui::WindowControlArea::Close, true)),
+                    .child(glyph_button("win-min", "win-min", false).on_click(|_, window, _| window.minimize_window()))
+                    .child(glyph_button("win-max", if maximized { "win-restore" } else { "win-max" }, false).on_click(|_, window, _| {
+                        if window.is_maximized() {
+                            restore_window(window);
+                        } else {
+                            window.zoom_window();
+                        }
+                    }))
+                    .child(glyph_button("win-close", "win-close", true).on_click(|_, window, _| window.remove_window())),
             )
             .into_any_element()
     }
@@ -1244,4 +1253,21 @@ fn person_doing(said: &serde_json::Map<String, serde_json::Value>, t: &crate::th
 fn my_avatar(avatars: &std::collections::HashMap<String, String>, me: &str) -> String {
     // As the web app: the picture you chose here first, then the one a space has for you.
     nook_core::store::store().get("nook.avatar.v1").unwrap_or_else(|| avatars.get(me).cloned().unwrap_or_default())
+}
+
+/// Back from maximized to the size it was: gpui only maximizes.
+fn restore_window(window: &Window) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(h.hwnd.get() as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    window.zoom_window();
 }

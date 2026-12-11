@@ -1087,7 +1087,7 @@ fn first_link(text: &str) -> Option<String> {
 }
 
 /// A picture's own size, once it is decoded.
-fn image_size(image: &Arc<gpui::Image>) -> Option<(u32, u32)> {
+pub(crate) fn image_size(image: &Arc<gpui::Image>) -> Option<(u32, u32)> {
     let bytes = image.bytes();
     match image.format() {
         gpui::ImageFormat::Png if bytes.len() > 24 => Some((u32::from_be_bytes(bytes[16..20].try_into().ok()?), u32::from_be_bytes(bytes[20..24].try_into().ok()?))),

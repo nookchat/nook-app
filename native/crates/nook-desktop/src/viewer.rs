@@ -304,10 +304,26 @@ impl NookApp {
             .child(tool("v-outside", "share").on_click(cx.listener(|this, _, _, cx| this.open_viewed_outside(cx))))
             .child(tool("v-close", "close").on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx))));
 
-        // The picture, or the video's frame, as big as fits, and bigger when zoomed.
+        // The room the picture has: the window, less the bars above and below.
+        let viewport = window.viewport_size();
+        let room_w = (f32::from(viewport.width) - 64.0).max(100.0);
+        let room_h = (f32::from(viewport.height) - 64.0 - if item.is_video() { 72.0 } else { 0.0 } - 32.0).max(100.0);
+        // Its own size, made smaller only when it does not fit, never stretched; then the zoom.
+        let sized = move |natural: Option<(u32, u32)>, element: gpui::Img| -> AnyElement {
+            match natural {
+                Some((w, h)) if w > 0 && h > 0 => {
+                    let fit = (room_w / w as f32).min(room_h / h as f32).min(1.0);
+                    let scale = fit * zoom;
+                    element.w(px(w as f32 * scale)).h(px(h as f32 * scale)).flex_none().into_any_element()
+                }
+                _ => element.size_full().object_fit(ObjectFit::Contain).into_any_element(),
+            }
+        };
         let shown: AnyElement = if item.is_video() {
-            match player.as_ref().and_then(|p| self.frames.image("viewer", p.picture())) {
-                Some(frame) => img(ImageSource::Render(frame)).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+            let picture = player.as_ref().and_then(|p| p.picture());
+            let natural = picture.as_ref().map(|p| (p.width, p.height));
+            match self.frames.image("viewer", picture) {
+                Some(frame) => sized(natural, img(ImageSource::Render(frame))),
                 None => div()
                     .size_full()
                     .flex()
@@ -323,7 +339,10 @@ impl NookApp {
                 ViewItem::Web { url } => crate::media::web(url),
             };
             match media {
-                Media::Ready(image) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                Media::Ready(image) => {
+                    let natural = crate::chat::image_size(&image);
+                    sized(natural, img(image))
+                }
                 Media::Failed => div().size_full().flex().items_center().justify_center().text_color(white.opacity(0.7)).child("Could not open the picture").into_any_element(),
                 Media::Loading => div().size_full().flex().items_center().justify_center().text_color(white.opacity(0.7)).child("Opening…").into_any_element(),
             }
@@ -341,7 +360,7 @@ impl NookApp {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().w(relative(zoom)).h(relative(zoom)).p(px(16.)).child(shown))
+            .child(div().min_w_full().min_h_full().p(px(16.)).flex().items_center().justify_center().child(shown))
             .when(count > 1, |d| {
                 let arrow = |id: &'static str, glyph: &'static str| {
                     div()
