@@ -17,6 +17,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-11',
+    title: 'An equalizer for every voice',
+    items: [
+      'Shape your own voice in Voice settings: more bass, a clearer voice, less hiss, or set each band yourself.',
+      'Right click somebody in a call to give their voice its own equalizer, just for you.',
+      'Nook for Windows now comes as a small, fast app of its own too. Find it with the other downloads.',
+    ],
+  },
+  {
     id: '2026-12-09-5',
     title: 'Hear a sound first',
     items: [
