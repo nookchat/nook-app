@@ -522,6 +522,10 @@ impl NookApp {
                         d.child(div().flex_none().px(px(5.)).border_1().border_color(t.warn().opacity(0.45)).rounded(px(4.)).text_color(if picked { t.on_accent } else { t.warn() }).text_size(px(10.)).line_height(px(15.)).font_weight(FontWeight::BOLD).child("NSFW"))
                     })
                     .children(u.filter(|u| u.mentions > 0).map(|u| pill(u.mentions.to_string(), true, cx)))
+                    .when(may_make, |d| {
+                        let open = c.name.clone();
+                        d.on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, window, cx| this.open_channel_settings(open.clone(), false, window, cx)))
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_channel(go.clone(), window, cx))),
             );
         }
@@ -866,6 +870,7 @@ impl NookApp {
     }
 
     fn render_space_menu(&mut self, _may_make: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let may_keep_space = self.space().is_some_and(|s| crate::space_settings::may_open(&s));
         let t = theme(cx);
         let item = |id: &'static str, icon_name: &'static str, label: &'static str, danger: bool| {
             div()
@@ -914,7 +919,13 @@ impl NookApp {
                 this.space_menu = false;
                 this.open_dialog(Dialog::NewChannel { voice: false }, window, cx);
             })))
-            .child(item("menu-settings", "cog", "Settings", false).on_click(cx.listener(|this, _, window, cx| {
+            .when(may_keep_space, |d| {
+                d.child(item("menu-space-settings", "settings", "Space settings", false).on_click(cx.listener(|this, _, window, cx| {
+                    this.space_menu = false;
+                    this.open_space_settings(None, None, window, cx);
+                })))
+            })
+            .child(item("menu-settings", "cog", "Your settings", false).on_click(cx.listener(|this, _, window, cx| {
                 this.space_menu = false;
                 this.open_dialog(Dialog::Settings, window, cx);
             })))

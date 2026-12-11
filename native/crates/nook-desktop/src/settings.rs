@@ -434,7 +434,7 @@ impl NookApp {
             .into_any_element()
     }
 
-    fn section(&self, title: &str, cx: &Context<Self>) -> gpui::Div {
+    pub(crate) fn section(&self, title: &str, cx: &Context<Self>) -> gpui::Div {
         let t = theme(cx);
         div()
             .flex()
@@ -947,7 +947,7 @@ impl NookApp {
     }
 }
 
-fn note(text: &str, cx: &App) -> impl IntoElement {
+pub(crate) fn note(text: &str, cx: &App) -> impl IntoElement {
     let t = theme(cx);
     div().text_size(px(13.)).line_height(px(18.)).text_color(t.text_muted).child(text.to_string())
 }

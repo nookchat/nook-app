@@ -98,6 +98,7 @@ pub struct NookApp {
     pub board: crate::sound_maker::Board,
     /// Where the status menu opened, while it is open.
     pub status_menu: Option<gpui::Point<gpui::Pixels>>,
+    pub space_settings: Option<crate::space_settings::SpaceSettings>,
     pub wave_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub overview_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub note_editor: Entity<TextInput>,
@@ -431,6 +432,7 @@ impl NookApp {
             open_note: None,
             board: Default::default(),
             status_menu: None,
+            space_settings: None,
             wave_bounds: None,
             overview_bounds: None,
             note_editor,
@@ -822,6 +824,7 @@ impl NookApp {
         if self.settings_open() {
             self.close_settings(window, cx);
         }
+        self.space_settings = None;
         self.page = page;
         self.reply = None;
         self.editing = None;
@@ -1345,6 +1348,8 @@ impl Render for NookApp {
                 .child(self.render_space_bar(cx))
                 .child(if self.settings_open() {
                     self.render_settings(window, cx)
+                } else if self.space_settings_open() {
+                    self.render_space_settings(window, cx)
                 } else {
                     match self.page.clone() {
                         Page::Space(room) => match registry::get(&room) {
@@ -1390,6 +1395,8 @@ impl Render for NookApp {
                 } else if ev.keystroke.key == "escape" && this.stage.full && this.viewer.is_none() && this.dialog.is_none() {
                     this.leave_full_stage(window);
                     cx.notify();
+                } else if ev.keystroke.key == "escape" && this.space_settings_open() && this.dialog.is_none() {
+                    this.close_space_settings(window, cx);
                 } else if ev.keystroke.key == "escape" && this.settings_open() && this.dialog.is_none() {
                     this.close_settings(window, cx);
                 }

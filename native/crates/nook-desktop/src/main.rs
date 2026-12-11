@@ -18,6 +18,7 @@ mod outbox;
 mod picture;
 mod settings;
 mod share;
+mod space_settings;
 mod sound_maker;
 mod status;
 mod typing;
