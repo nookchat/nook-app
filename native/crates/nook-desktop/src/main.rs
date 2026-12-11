@@ -4,11 +4,14 @@
 
 mod app;
 mod chat;
+mod emoji;
+mod emoji_data;
 mod format;
 mod media;
 mod outbox;
 mod picture;
 mod settings;
+mod side;
 mod stage;
 mod theme;
 mod update;

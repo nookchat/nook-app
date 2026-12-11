@@ -109,10 +109,12 @@ impl NookApp {
                             .when(!direct, |d| d.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Topic, window, cx))))
                             .child(topic),
                     )
-                    .child(head_button("head-search", "search", cx).on_click(cx.listener(|this, _, _, cx| this.say("Search is coming to the desktop app soon.", cx))))
-                    .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).on_click(cx.listener(|this, _, _, cx| this.say("Pins are coming to the desktop app soon.", cx)))))
+                    .child(head_button("head-search", "search", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Search, window, cx))))
+                    .when(!direct, |d| d.child(head_button("head-threads", "thread", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Threads, window, cx)))))
+                    .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Pins, window, cx)))))
                     .when(!direct, |d| {
                         d.child(head_button("members-toggle", "people", cx).on_click(cx.listener(|this, _, _, cx| {
+                            this.side = None;
                             this.show_members = !this.show_members;
                             cx.notify();
                         })))
@@ -231,7 +233,7 @@ impl NookApp {
                                 .child("GIF")
                                 .on_click(cx.listener(|this, _, _, cx| this.say("GIFs are coming to the desktop app soon.", cx))),
                         )
-                        .child(tool("emoji", "smile", 21.).on_click(cx.listener(|this, _, _, cx| this.say("The emoji picker is coming to the desktop app soon.", cx))))
+                        .child(tool("emoji", "smile", 21.).on_click(cx.listener(|this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::Composer, window, cx))))
                         .child(if typed {
                             div()
                                 .id("send")
@@ -440,7 +442,22 @@ impl NookApp {
             body = body.child(chips);
         }
         if m.replies > 0 && !row.direct {
-            body = body.child(div().mt(px(2.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent_text).child(if m.replies == 1 { "1 reply in thread".to_string() } else { format!("{} replies in thread", m.replies) }));
+            let root = m.id.clone();
+            body = body.child(
+                div()
+                    .id(SharedString::from(format!("thread-{}", m.id)))
+                    .mt(px(2.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.accent_text)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child(if m.replies == 1 { "1 reply in thread".to_string() } else { format!("{} replies in thread", m.replies) })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.side = None;
+                        this.open_side(crate::side::Side::Thread(root.clone()), window, cx);
+                    })),
+            );
         }
 
         let hover_group = SharedString::from(format!("msg-{id}"));
@@ -525,6 +542,8 @@ impl NookApp {
                         })),
                 );
             }
+            let more = id.clone();
+            bar = bar.child(icon_button(SharedString::from(format!("more-{id}")), "plus", 14., cx).on_click(cx.listener(move |this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::React(more.clone()), window, cx))));
             return bar.child(icon_button(SharedString::from(format!("unpick-{id}")), "close", 14., cx).on_click(cx.listener(|this, _, _, cx| {
                 this.picker_for = None;
                 cx.notify();
@@ -542,6 +561,13 @@ impl NookApp {
                 this.editing = None;
                 crate::widgets::input::focus(&this.composer, window, cx);
                 cx.notify();
+            })));
+        }
+        if !row.direct && !m.in_thread {
+            let root = id.clone();
+            bar = bar.child(icon_button(SharedString::from(format!("t-thread-{id}")), "thread", 16., cx).on_click(cx.listener(move |this, _, window, cx| {
+                this.side = None;
+                this.open_side(crate::side::Side::Thread(root.clone()), window, cx);
             })));
         }
         if mine && m.poll.is_none() {

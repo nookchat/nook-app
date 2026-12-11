@@ -18,7 +18,7 @@ use nook_core::space::{OpenSpace, Space};
 use crate::theme::{theme, SANS};
 use crate::widgets::input::{InputEvent, TextInput};
 
-gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice]);
+gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice, Search]);
 
 /// The shortcuts the web app has, with its keys: they work anywhere in the window, even while
 /// typing, since each needs Ctrl.
@@ -27,6 +27,7 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("ctrl-shift-m", ToggleMute, None),
         gpui::KeyBinding::new("ctrl-shift-d", ToggleDeafen, None),
         gpui::KeyBinding::new("ctrl-shift-s", ToggleShare, None),
+        gpui::KeyBinding::new("ctrl-k", Search, None),
     ]);
 }
 
@@ -89,6 +90,16 @@ pub struct NookApp {
     /// The settings page, while it is open.
     pub settings: crate::settings::SettingsState,
     pub picker_for: Option<String>,
+    /// The panel at the right in place of the people: search, pins, threads.
+    pub side: Option<crate::side::Side>,
+    /// A message to bring into view once its channel shows.
+    pub jump: Option<String>,
+    pub search_input: Entity<TextInput>,
+    pub thread_composer: Entity<TextInput>,
+    /// The emoji picker, while it is open, and what it is for.
+    pub emoji_for: Option<crate::emoji::EmojiFor>,
+    pub emoji_search: Entity<TextInput>,
+    pub emoji_group: usize,
     /// Files waiting to go with the next message.
     pub outbox: Vec<crate::outbox::Pending>,
     outbox_seq: u64,
@@ -133,6 +144,13 @@ impl NookApp {
         let field_a = cx.new(|cx| TextInput::new(cx, ""));
         let link_input = cx.new(|cx| TextInput::new(cx, "Paste the link or code from your other device"));
         let field_b = cx.new(|cx| TextInput::new(cx, ""));
+        let emoji_search = cx.new(|cx| TextInput::new(cx, "Find an emoji"));
+        let search_input = cx.new(|cx| TextInput::new(cx, "Search this space"));
+        let thread_composer = cx.new(|cx| {
+            let mut i = TextInput::new(cx, "Reply in the thread").multiline();
+            i.max_len = Some(4000);
+            i
+        });
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| this.on_composer(event, window, cx)));
@@ -152,6 +170,27 @@ impl NookApp {
             }
         }));
         subs.push(cx.subscribe_in(&field_a, window, |this, _, event: &InputEvent, window, cx| this.on_dialog_field(event, window, cx)));
+        subs.push(cx.subscribe_in(&emoji_search, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Changed => cx.notify(),
+            InputEvent::Escape => this.close_emoji(window, cx),
+            InputEvent::Submit => {
+                let query = this.emoji_search.read(cx).text().to_string();
+                if let Some(first) = crate::emoji::find(&query).first() {
+                    this.pick_emoji(first, window, cx);
+                }
+            }
+            _ => {}
+        }));
+        subs.push(cx.subscribe_in(&search_input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Changed => cx.notify(),
+            InputEvent::Escape => this.close_side(window, cx),
+            _ => {}
+        }));
+        subs.push(cx.subscribe_in(&thread_composer, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Submit => this.send_in_thread(cx),
+            InputEvent::Escape => this.close_side(window, cx),
+            _ => {}
+        }));
         subs.push(cx.subscribe_in(&field_b, window, |this, _, event: &InputEvent, window, cx| this.on_dialog_field(event, window, cx)));
 
         // The core speaks from its own threads: everything it says comes here through a channel.
@@ -256,6 +295,13 @@ impl NookApp {
             stage: Default::default(),
             settings: Default::default(),
             picker_for: None,
+            side: None,
+            jump: None,
+            search_input,
+            thread_composer,
+            emoji_for: None,
+            emoji_search,
+            emoji_group: 0,
             outbox: Vec::new(),
             outbox_seq: 0,
             uploading: 0,
@@ -972,6 +1018,7 @@ impl NookApp {
             self.open_spoilers.clear();
         }
         self.shown = shown;
+        self.take_jump();
         if !channel.starts_with('@') {
             space.mark_read(channel);
         } else {
@@ -1028,6 +1075,12 @@ impl Render for NookApp {
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| this.toggle_mute(cx)))
             .on_action(cx.listener(|this, _: &ToggleDeafen, _, cx| this.toggle_deafen(cx)))
             .on_action(cx.listener(|this, _: &LeaveVoice, _, cx| this.leave_voice(cx)))
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                if this.space().is_some() {
+                    this.side = None;
+                    this.open_side(crate::side::Side::Search, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleShare, _, cx| {
                 match nook_media::voice::in_voice().and_then(|(room, _)| registry::get(&room)) {
                     Some(space) => this.toggle_share(space, cx),

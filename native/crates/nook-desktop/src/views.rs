@@ -301,9 +301,13 @@ impl NookApp {
             .child(self.render_rail(&space, &channel, cx))
             .child({
                 let stage = self.render_stage(&space, window, cx);
-                div().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(self.render_chat(&space, &channel, window, cx))
+                div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(self.render_chat(&space, &channel, window, cx)).children(self.render_emoji_panel(cx))
             })
-            .when(self.show_members && !channel.starts_with('@'), |d| d.child(self.render_members(&space, cx)))
+            .map(|d| match self.side.clone() {
+                Some(side) => d.child(self.render_side(&space, side, window, cx)),
+                None if self.show_members && !channel.starts_with('@') => d.child(self.render_members(&space, cx).into_any_element()),
+                None => d,
+            })
     }
 
     fn render_rail(&mut self, space: &Arc<Space>, channel: &str, cx: &mut Context<Self>) -> impl IntoElement {
