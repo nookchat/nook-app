@@ -230,7 +230,7 @@ impl NookApp {
                         .py(px(4.))
                         .when(!may_talk, |d| d.opacity(0.5))
                         .child(tool("attach", "paperclip", 20.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
-                        .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.say("Clips are coming to the desktop app soon.", cx))))
+                        .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.open_clips(cx))))
                         .when(!direct_here, |d| d.child(tool("poll", "poll", 20.).on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
                         .child(div().flex_1().min_w_0().py(px(11.)).px(px(4.)).child(self.composer.clone()))
                         .child(

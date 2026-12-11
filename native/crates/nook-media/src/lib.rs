@@ -3,9 +3,11 @@
 
 pub mod audio;
 pub mod board;
+pub mod clip;
 pub mod dsp;
 pub mod link;
 pub mod people;
+pub mod recordings;
 pub mod video;
 pub mod screen;
 pub mod sources;

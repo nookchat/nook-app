@@ -64,7 +64,7 @@ pub struct Frames {
 }
 
 impl Frames {
-    fn image(&mut self, id: &str, picture: Option<nook_media::screen::Picture>) -> Option<Arc<RenderImage>> {
+    pub(crate) fn image(&mut self, id: &str, picture: Option<nook_media::screen::Picture>) -> Option<Arc<RenderImage>> {
         let Some(picture) = picture else { return self.held.get(id).map(|h| h.1.clone()) };
         if let Some((seq, image)) = self.held.get(id) {
             if *seq == picture.seq {
@@ -120,7 +120,7 @@ fn wake() {
     }
 }
 
-fn waker() -> Option<Arc<dyn Fn() + Send + Sync>> {
+pub(crate) fn waker() -> Option<Arc<dyn Fn() + Send + Sync>> {
     Some(Arc::new(wake))
 }
 

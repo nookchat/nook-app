@@ -102,6 +102,7 @@ pub struct NookApp {
     /// Somebody ringing, with the ringtone playing.
     pub ring: Option<crate::calls::Ring>,
     pub voice_notes: crate::voice_notes::VoiceNotes,
+    pub recording_clips: crate::clips::Clips,
     pub wave_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub overview_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub note_editor: Entity<TextInput>,
@@ -138,7 +139,7 @@ pub struct NookApp {
     pub emoji_group: usize,
     /// Files waiting to go with the next message.
     pub outbox: Vec<crate::outbox::Pending>,
-    outbox_seq: u64,
+    pub outbox_seq: u64,
     /// Messages with files on their way up.
     pub uploading: usize,
     /// The window is in front: what it shows needs no notification.
@@ -452,6 +453,7 @@ impl NookApp {
             space_settings: None,
             ring: None,
             voice_notes: Default::default(),
+            recording_clips: Default::default(),
             wave_bounds: None,
             overview_bounds: None,
             note_editor,
@@ -1407,7 +1409,9 @@ impl Render for NookApp {
                 this.add_paths(list, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.board.edit.is_some() {
+                if ev.keystroke.key == "escape" && this.recording_clips.open {
+                    this.close_clips(cx);
+                } else if ev.keystroke.key == "escape" && this.board.edit.is_some() {
                     this.board.edit = None;
                     cx.notify();
                 } else if ev.keystroke.key == "escape" && this.board.maker.is_some() {
@@ -1457,6 +1461,7 @@ impl Render for NookApp {
                     .child(div().px(px(20.)).py(px(14.)).rounded(px(14.)).bg(t.surface_1).font_weight(FontWeight::SEMIBOLD).child(b))
             }))
             .children((self.notify_offer && self.welcomed && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
+            .children(self.render_clips(window, cx))
             .children(self.render_call_card(cx))
             .children(self.toast.clone().map(|(text, _)| {
                 div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(

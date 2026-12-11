@@ -5,6 +5,7 @@
 mod app;
 mod calls;
 mod chat;
+mod clips;
 mod emoji;
 mod emoji_data;
 mod format;
