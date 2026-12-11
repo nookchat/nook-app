@@ -208,7 +208,7 @@ impl NookApp {
             Some((space, key)) => {
                 let channel = format!("@{key}");
                 self.refresh_messages(&space, &channel);
-                div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(self.render_chat(&space, &channel, window, cx)).children(self.render_emoji_panel(cx)).into_any_element()
+                div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(self.render_chat(&space, &channel, window, cx)).children(self.render_emoji_panel(cx)).children(self.render_gif_panel(cx)).into_any_element()
             }
             None => self.render_home_page(spaces.clone(), window, cx).into_any_element(),
         };
@@ -461,7 +461,7 @@ impl NookApp {
             .child(self.render_rail(&space, &channel, cx))
             .child({
                 let stage = self.render_stage(&space, window, cx);
-                div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(self.render_chat(&space, &channel, window, cx)).children(self.render_emoji_panel(cx))
+                div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(self.render_chat(&space, &channel, window, cx)).children(self.render_emoji_panel(cx)).children(self.render_gif_panel(cx))
             })
             .map(|d| match self.side.clone() {
                 Some(side) => d.child(self.render_side(&space, side, window, cx)),

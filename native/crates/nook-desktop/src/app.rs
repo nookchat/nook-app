@@ -87,6 +87,10 @@ pub struct NookApp {
     pub space_menu: bool,
     /// The screens on the stage, as gpui holds their pictures.
     pub stage: crate::stage::Shown,
+    /// The GIF picker, while open, and what is typed to look for.
+    pub gifs: Option<crate::gif::GifPicker>,
+    pub gif_search: Entity<TextInput>,
+    gif_typed: u64,
     /// The conversation open on Home: its space's room and the other person's key.
     pub home_dm: Option<(String, String)>,
     pub home_join: Entity<TextInput>,
@@ -162,6 +166,7 @@ impl NookApp {
         });
         let welcome_server = cx.new(|cx| TextInput::new(cx, "https://your-server.example"));
         let field_a = cx.new(|cx| TextInput::new(cx, ""));
+        let gif_search = cx.new(|cx| TextInput::new(cx, "Search GIFs"));
         let home_join = cx.new(|cx| TextInput::new(cx, "Paste an invite link or code"));
         let link_input = cx.new(|cx| TextInput::new(cx, "Paste the link or code from your other device"));
         let field_b = cx.new(|cx| TextInput::new(cx, ""));
@@ -175,6 +180,31 @@ impl NookApp {
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| this.on_composer(event, window, cx)));
+        subs.push(cx.subscribe_in(&gif_search, window, |this, _, event: &InputEvent, _, cx| match event {
+            InputEvent::Changed => {
+                // A search is for all the GIFs there are, a short pause after the typing stops.
+                if let Some(p) = this.gifs.as_mut() {
+                    p.view = crate::gif::GifView::All;
+                }
+                this.gif_typed += 1;
+                let typed = this.gif_typed;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.gif_typed == typed {
+                            this.find_gifs(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            InputEvent::Submit => {
+                this.gif_typed += 1;
+                this.find_gifs(cx);
+            }
+            InputEvent::Escape => this.close_gifs(cx),
+            _ => {}
+        }));
         subs.push(cx.subscribe_in(&home_join, window, |this, _, event: &InputEvent, window, cx| {
             if *event == InputEvent::Submit {
                 this.join_from_home(window, cx)
@@ -354,6 +384,9 @@ impl NookApp {
             show_members: true,
             space_menu: false,
             stage: Default::default(),
+            gifs: None,
+            gif_search,
+            gif_typed: 0,
             home_dm: None,
             home_join,
             share_menu: None,

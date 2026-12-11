@@ -7,6 +7,7 @@ mod chat;
 mod emoji;
 mod emoji_data;
 mod format;
+mod gif;
 mod media;
 mod cues;
 mod logfile;

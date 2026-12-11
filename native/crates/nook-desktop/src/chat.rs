@@ -231,7 +231,7 @@ impl NookApp {
                                 .text_color(t.text_muted)
                                 .hover(move |s| s.bg(t.surface_2))
                                 .child("GIF")
-                                .on_click(cx.listener(|this, _, _, cx| this.say("GIFs are coming to the desktop app soon.", cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.toggle_gifs(window, cx))),
                         )
                         .child(tool("emoji", "smile", 21.).on_click(cx.listener(|this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::Composer, window, cx))))
                         .child(if typed {

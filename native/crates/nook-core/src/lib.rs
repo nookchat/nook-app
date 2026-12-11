@@ -11,6 +11,7 @@ pub mod connection;
 pub mod crypto;
 pub mod envelope;
 pub mod files;
+pub mod gifs;
 pub mod identity;
 pub mod import;
 pub mod js;
