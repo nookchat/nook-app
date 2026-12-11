@@ -22,6 +22,7 @@ const TABS: &[(&str, &str, &str, &str)] = &[
     ("servers", "Servers", "server", "User settings"),
     ("appearance", "Appearance", "sun", "App settings"),
     ("voice", "Voice & audio", "mic", "App settings"),
+    ("notifications", "Notifications", "bell", "App settings"),
     ("about", "About", "info", ""),
 ];
 
@@ -391,6 +392,7 @@ impl NookApp {
             "servers" => self.settings_servers(window, cx),
             "appearance" => self.settings_appearance(cx),
             "voice" => self.settings_voice(cx),
+            "notifications" => self.settings_notifications(cx),
             _ => self.settings_about(cx),
         };
 
@@ -569,6 +571,62 @@ impl NookApp {
                 .child(button("add-server", "Add server", Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| this.add_server_from_field(cx)))),
         );
         yours.into_any_element()
+    }
+
+    fn settings_notifications(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let on = crate::notify::enabled();
+        let blocked = on && crate::notify::blocked_by_windows();
+        let mut notes = self
+            .section("Notifications", cx)
+            .child(note("A notification when somebody mentions you or messages you, while Nook is in the background. Muted spaces and channels, and Do not disturb, stay quiet.", cx))
+            .child(switch_row("n-on", "Show notifications", "On this computer", on, cx).on_click(cx.listener(|this, _, _, cx| {
+                if crate::notify::enabled() {
+                    crate::notify::set_enabled(false);
+                } else {
+                    this.turn_on_notifications(cx);
+                }
+                this.notify_offer = false;
+                cx.notify();
+            })));
+        if blocked {
+            notes = notes.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .p(px(12.))
+                    .rounded(px(10.))
+                    .bg(t.surface_2)
+                    .child(div().flex_1().text_size(px(13.)).text_color(t.text_secondary).child("Windows has notifications turned off for Nook, so none show."))
+                    .child(button("n-windows", "Open Windows settings", Kind::Secondary, cx).on_click(|_, _, _| crate::notify::open_windows_settings())),
+            );
+        }
+        if on {
+            let all = crate::notify::every_message();
+            notes = notes
+                .child(switch_row("n-all", "Every message", "Not only mentions and direct messages", all, cx).on_click(cx.listener(move |_, _, _, cx| {
+                    crate::notify::set_every_message(!all);
+                    cx.notify();
+                })))
+                .child(switch_row("n-words", "Show what was said", "Off shows only who wrote", crate::notify::show_words(), cx).on_click(cx.listener(|_, _, _, cx| {
+                    crate::notify::set_show_words(!crate::notify::show_words());
+                    cx.notify();
+                })))
+                .child(div().flex().child(button("n-test", "Send a test notification", Kind::Secondary, cx).on_click(|_, _, _| {
+                    crate::notify::show("This is Nook".into(), "Notifications work on this computer.".into(), None);
+                })));
+        }
+        let sounds = self
+            .section("Sounds", cx)
+            .child(switch_row("n-sounds", "Sounds", "A sound for messages, mentions, joining and leaving voice, and your own mute", crate::cues::sounds_on(), cx).on_click(cx.listener(|_, _, _, cx| {
+                crate::cues::set_sounds(!crate::cues::sounds_on());
+                if crate::cues::sounds_on() {
+                    crate::cues::play(crate::cues::Cue::Message);
+                }
+                cx.notify();
+            })));
+        div().flex().flex_col().gap(px(16.)).child(notes).child(sounds).into_any_element()
     }
 
     fn settings_appearance(&mut self, cx: &mut Context<Self>) -> AnyElement {

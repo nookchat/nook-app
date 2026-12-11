@@ -8,6 +8,7 @@ mod emoji;
 mod emoji_data;
 mod format;
 mod media;
+mod cues;
 mod logfile;
 mod notify;
 mod outbox;
@@ -56,7 +57,7 @@ fn main() {
             log::info!("came over from the Nook app: {} settings", done.keys);
         }
         logfile::start();
-        notify::claim_app_id();
+        notify::register();
         update::start();
         load_fonts(cx);
         theme::init(cx);

@@ -107,6 +107,10 @@ pub struct NookApp {
     pub uploading: usize,
     /// The window is in front: what it shows needs no notification.
     pub window_active: bool,
+    /// Where this device stood in voice at the last change, for the sounds of the next.
+    pub voice_was: crate::cues::VoiceSnap,
+    /// Asking whether to turn notifications on, shown once.
+    pub notify_offer: bool,
     pub welcomed: bool,
     /// The welcome is on "I have an account".
     pub has_account: bool,
@@ -257,6 +261,25 @@ impl NookApp {
             }
         });
 
+        // A notification clicked: its space and channel open, and the window comes to the front.
+        let clicked = crate::notify::clicks();
+        let opened = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(target) = clicked.recv().await {
+                let gone = this
+                    .update_in(cx, |this, window, cx| {
+                        window.activate_window();
+                        if registry::get(&target.room).is_some() {
+                            this.go(Page::Space(target.room.clone()), window, cx);
+                            this.pick_channel(target.channel.clone(), window, cx);
+                        }
+                    })
+                    .is_err();
+                if gone {
+                    break;
+                }
+            }
+        });
+
         // A new picture of a shared screen: drawn at once, but never more than once a frame.
         let (pictures_tx, pictures) = async_channel::bounded::<()>(1);
         nook_media::screen::on_picture(move || {
@@ -313,6 +336,8 @@ impl NookApp {
             outbox_seq: 0,
             uploading: 0,
             window_active: true,
+            voice_was: Default::default(),
+            notify_offer: crate::notify::should_offer(),
             welcomed,
             has_account: false,
             link_input,
@@ -322,7 +347,7 @@ impl NookApp {
             generation: 0,
             focus,
             toast_seq: 0,
-            _tasks: vec![bridge, tick, media, voice, screens],
+            _tasks: vec![bridge, tick, media, voice, screens, opened],
             _subs: subs,
             listener,
         }
@@ -332,12 +357,18 @@ impl NookApp {
         for n in &batch {
             if let Notice::Space { room, what: SpaceNotice::Fresh(ids) } = n {
                 if let Some(space) = registry::get(room) {
-                    let seeing = match &self.page {
-                        Page::Space(shown) if shown == room && self.window_active => Some(self.channel_in(&space)),
-                        _ => None,
-                    };
-                    crate::notify::consider(&space, ids, seeing.as_deref());
+                    let shown = self.page == Page::Space(room.clone());
+                    // Looking at Nook: what is in front of you, or "" for elsewhere in the app.
+                    let looking = self.window_active.then(|| if shown { self.channel_in(&space) } else { String::new() });
+                    crate::notify::consider(&space, ids, shown, looking.as_deref());
                 }
+            }
+            if let Notice::Space { what: SpaceNotice::Voice | SpaceNotice::Peers, .. } = n {
+                let now = crate::cues::voice_snap();
+                for cue in crate::cues::voice_cues(&self.voice_was, &now) {
+                    crate::cues::play(cue);
+                }
+                self.voice_was = now;
             }
             if let Notice::Space { room, what: SpaceNotice::Refused(_) } = n {
                 if self.page == Page::Space(room.clone()) {
@@ -350,6 +381,68 @@ impl NookApp {
             }
         }
         self.generation += 1;
+        cx.notify();
+    }
+
+    /// Asked once on each device: notifications are off until somebody says yes.
+    fn render_notify_offer(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = theme(cx);
+        div()
+            .absolute()
+            .top(px(52.))
+            .right(px(20.))
+            .w(px(380.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(16.))
+            .rounded(px(14.))
+            .bg(t.surface_1)
+            .border_1()
+            .border_color(t.border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(crate::widgets::icon("bell", 18., t.accent_text))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(15.)).child("Turn on notifications?")),
+            )
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .line_height(px(19.))
+                    .text_color(t.text_secondary)
+                    .child("Get a notification when somebody mentions you or messages you, while Nook is in the background. You can change this in Settings, Notifications."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(crate::widgets::button("notify-later", "Not now", crate::widgets::Kind::Ghost, cx).on_click(cx.listener(|this, _, _, cx| {
+                        crate::notify::set_enabled(false);
+                        this.notify_offer = false;
+                        cx.notify();
+                    })))
+                    .child(crate::widgets::button("notify-on", "Turn on", crate::widgets::Kind::Primary, cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.notify_offer = false;
+                        this.turn_on_notifications(cx);
+                    }))),
+            )
+            .into_any_element()
+    }
+
+    /// Turns notifications on, and shows one, so this device is seen to show them.
+    pub fn turn_on_notifications(&mut self, cx: &mut Context<Self>) {
+        crate::notify::set_enabled(true);
+        if crate::notify::blocked_by_windows() {
+            self.say("Windows has notifications turned off for Nook. Turn them on in Windows Settings.", cx);
+            crate::notify::open_windows_settings();
+        } else {
+            crate::notify::show("Notifications are on".into(), "You'll hear from Nook when somebody mentions you or messages you.".into(), None);
+        }
         cx.notify();
     }
 
@@ -1141,6 +1234,7 @@ impl Render for NookApp {
                     .justify_center()
                     .child(div().px(px(20.)).py(px(14.)).rounded(px(14.)).bg(t.surface_1).font_weight(FontWeight::SEMIBOLD).child(b))
             }))
+            .children((self.notify_offer && self.welcomed && self.dialog.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
             .children(self.toast.clone().map(|(text, _)| {
                 div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                     div().px(px(16.)).py(px(10.)).rounded(px(12.)).bg(t.brand).text_color(t.on_brand).text_size(px(14.)).shadow_lg().child(SharedString::from(text)),

@@ -59,6 +59,30 @@ pub fn decode(file_id: &str, bytes: &[u8]) -> Option<Arc<Vec<f32>>> {
     Some(clip)
 }
 
+/// Any sound file to mono at 48kHz, as it is: the app's own cues are mastered already.
+pub fn decode_plain(bytes: &[u8]) -> Option<Vec<f32>> {
+    let (rate, channels, samples) = read_wav(bytes).or_else(|| read_ogg_opus(bytes)).or_else(|| read_any(bytes))?;
+    let frames = samples.len() / channels.max(1);
+    let mono: Vec<f32> = (0..frames).map(|f| samples[f * channels..(f + 1) * channels].iter().sum::<f32>() / channels as f32).collect();
+    if rate == RATE {
+        return Some(mono);
+    }
+    let step = rate as f64 / RATE as f64;
+    let n = (mono.len() as f64 / step) as usize;
+    Some(
+        (0..n)
+            .map(|i| {
+                let at = i as f64 * step;
+                let a = at.floor() as usize;
+                let frac = (at - a as f64) as f32;
+                let x = mono.get(a).copied().unwrap_or(0.0);
+                let y = mono.get(a + 1).copied().unwrap_or(x);
+                x + (y - x) * frac
+            })
+            .collect(),
+    )
+}
+
 fn level(samples: &mut [f32]) {
     let peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
     if peak == 0.0 {
@@ -221,12 +245,32 @@ pub fn play(file_id: &str, clip: &Arc<Vec<f32>>) -> f32 {
 /// Plays a sound to this device only, to hear it before playing it for everybody. In a call it
 /// goes with the voices; out of one, through speakers opened for it alone, never the microphone.
 pub fn preview(clip: &Arc<Vec<f32>>) {
+    play_here("board:preview", clip);
+}
+
+/// Sounds playing on speakers of their own, by id: a fresh play of one stops the last.
+static ALONE: Lazy<Mutex<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Stops a sound played here, at once.
+pub fn stop_here(id: &str) {
     if let Some(engine) = audio::running() {
-        engine.remove_source("board:preview");
-        engine.add_source("board:preview", 1.0);
-        engine.push_f32("board:preview", clip);
+        engine.remove_source(id);
+    }
+    if let Some(flag) = ALONE.lock().remove(id) {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Plays a sound on this device only: with the voices in a call, else on speakers opened for it.
+pub fn play_here(id: &str, clip: &Arc<Vec<f32>>) {
+    stop_here(id);
+    if let Some(engine) = audio::running() {
+        engine.add_source(id, 1.0);
+        engine.push_f32(id, clip);
         return;
     }
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    ALONE.lock().insert(id.to_string(), stop.clone());
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let clip = clip.clone();
@@ -276,7 +320,7 @@ pub fn preview(clip: &Arc<Vec<f32>>) {
         if stream.play().is_err() {
             return;
         }
-        while at.load(Ordering::Relaxed) < total + 4800 {
+        while at.load(Ordering::Relaxed) < total + 4800 && !stop.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         drop(stream);
