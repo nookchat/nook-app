@@ -201,7 +201,7 @@ fn shrink(width: u32, height: u32, bgra: &[u8], most: u32) -> (u32, u32, Vec<u8>
 #[cfg(windows)]
 mod win {
     use super::*;
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::traits::{DeviceTrait, StreamTrait};
     use windows::core::GUID;
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;

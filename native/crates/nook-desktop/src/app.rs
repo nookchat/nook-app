@@ -1226,7 +1226,10 @@ impl Render for NookApp {
                 this.add_paths(list, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.settings_open() && this.dialog.is_none() {
+                if ev.keystroke.key == "escape" && this.stage.full && this.viewer.is_none() && this.dialog.is_none() {
+                    this.leave_full_stage(window);
+                    cx.notify();
+                } else if ev.keystroke.key == "escape" && this.settings_open() && this.dialog.is_none() {
                     this.close_settings(window, cx);
                 }
             }))
@@ -1247,6 +1250,7 @@ impl Render for NookApp {
                     .relative()
                     .child(body)
             .children(self.dialog.clone().map(|d| self.render_dialog(d, window, cx)))
+            .children(self.render_full_stage(window, cx))
             .children(self.render_viewer(window, cx))
             .children(self.busy.clone().map(|b| {
                 div()

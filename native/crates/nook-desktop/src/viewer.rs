@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{div, img, prelude::*, px, relative, AnyElement, Context, FontWeight, ImageSource, ObjectFit, RenderImage, SharedString, Window};
+use gpui::{div, img, prelude::*, px, relative, AnyElement, Context, FontWeight, ImageSource, ObjectFit, RenderImage, Window};
 use nook_core::clean::Attachment;
 use nook_media::video::{Options, Player, Source};
 use once_cell::sync::{Lazy, OnceCell};
@@ -334,7 +334,7 @@ impl NookApp {
             .min_h_0()
             .relative()
             .overflow_scroll()
-            .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
                 if ev.modifiers.control {
                     let dy = ev.delta.pixel_delta(px(20.)).y;
                     this.zoom_by(if dy > px(0.) { 1.15 } else { 0.87 }, cx);

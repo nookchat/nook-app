@@ -74,6 +74,50 @@ fn wake() {
     }
 }
 
+/// How a stream goes: its picture's size, pictures a second, and kilobits a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StreamStats {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+    pub kbps: f32,
+}
+
+/// Counts the pictures of a stream and their bytes over the last two seconds.
+#[derive(Default)]
+struct Meter {
+    seen: std::collections::VecDeque<(Instant, usize)>,
+    width: u32,
+    height: u32,
+}
+
+const METER_WINDOW: Duration = Duration::from_secs(2);
+
+impl Meter {
+    fn note(&mut self, bytes: usize, width: u32, height: u32) {
+        let now = Instant::now();
+        self.seen.push_back((now, bytes));
+        while self.seen.front().is_some_and(|(at, _)| now.duration_since(*at) > METER_WINDOW) {
+            self.seen.pop_front();
+        }
+        self.width = width;
+        self.height = height;
+    }
+
+    fn stats(&self) -> StreamStats {
+        let now = Instant::now();
+        let span = METER_WINDOW.as_secs_f32();
+        let recent: Vec<usize> = self.seen.iter().filter(|(at, _)| now.duration_since(*at) <= METER_WINDOW).map(|(_, b)| *b).collect();
+        let bytes: usize = recent.iter().sum();
+        StreamStats { width: self.width, height: self.height, fps: recent.len() as f32 / span, kbps: bytes as f32 * 8.0 / 1000.0 / span }
+    }
+}
+
+/// Your own screen as it goes out: one share at a time.
+static OWN_METER: Lazy<Mutex<Meter>> = Lazy::new(|| Mutex::new(Meter::default()));
+/// What your screen was captured at, before it was made smaller to send.
+static CAPTURED: Lazy<Mutex<(u32, u32)>> = Lazy::new(|| Mutex::new((0, 0)));
+
 /// One side of a screen connection: ours as watcher, or ours as sharer for one watcher.
 struct Link {
     peer: String,
@@ -85,6 +129,7 @@ struct Link {
     closed: AtomicBool,
     tasks: Mutex<Vec<JoinHandle<()>>>,
     picture: Mutex<Option<Picture>>,
+    meter: Mutex<Meter>,
     /// The sharer's side only: the track the picture goes down.
     track: Option<(Arc<TrackLocalStaticSample>, u32)>,
     sender: Mutex<Option<Arc<dyn RtpSender>>>,
@@ -211,6 +256,7 @@ async fn watch_video(track: Arc<dyn TrackRemote>, link: Weak<Link>) {
         let TrackRemoteEvent::OnRtpPacket(packet) = event else { continue };
         builder.push(Instant::now(), packet);
         while let Some(sample) = builder.pop(Instant::now()) {
+            let size = sample.data.len();
             let decoded = match decoder.decode(&sample.data) {
                 Ok(Some(yuv)) => {
                     let (w, h) = yuv.dimensions();
@@ -231,6 +277,7 @@ async fn watch_video(track: Arc<dyn TrackRemote>, link: Weak<Link>) {
                 px.swap(0, 2);
             }
             let Some(link) = link.upgrade() else { return };
+            link.meter.lock().note(size, w as u32, h as u32);
             *link.picture.lock() = Some(Picture { width: w as u32, height: h as u32, bgra: Arc::new(bgra), seq: FRAME_SEQ.fetch_add(1, Ordering::SeqCst) });
             shown_any = true;
             wake();
@@ -312,6 +359,7 @@ impl GraphicsCaptureApiHandler for Grabber {
         let since = self.last.map(|l| now - l).unwrap_or(Duration::from_millis(33));
         self.last = Some(now);
         let (w, h) = (frame.width() as usize, frame.height() as usize);
+        *CAPTURED.lock() = (w as u32, h as u32);
         let mut buffer = frame.buffer()?;
         let _ = &mut buffer;
         let raw = buffer.as_nopadding_buffer(&mut self.flat);
@@ -334,6 +382,7 @@ impl GraphicsCaptureApiHandler for Grabber {
         let _ = yuv.dimensions();
         let encoded = self.encoder.encode(&yuv)?.to_vec();
         if !encoded.is_empty() {
+            OWN_METER.lock().note(encoded.len(), nw as u32, nh as u32);
             let _ = self.units.send((Bytes::from(encoded), since));
         }
         Ok(())
@@ -409,6 +458,17 @@ impl Screens {
         self.0.watching.lock().get(sharer).and_then(|l| l.picture.lock().clone())
     }
 
+    /// How a stream you watch comes in.
+    pub fn stats(&self, sharer: &str) -> Option<StreamStats> {
+        let link = self.0.watching.lock().get(sharer).cloned();
+        link.map(|link| link.meter.lock().stats())
+    }
+
+    /// How your own screen goes out, and what it was captured at.
+    pub fn own_stats(&self) -> (StreamStats, (u32, u32)) {
+        (OWN_METER.lock().stats(), *CAPTURED.lock())
+    }
+
     pub fn sharing(&self) -> bool {
         self.0.host.lock().is_some()
     }
@@ -442,6 +502,7 @@ impl Screens {
                 closed: AtomicBool::new(false),
                 tasks: Mutex::new(Vec::new()),
                 picture: Mutex::new(None),
+                meter: Mutex::new(Meter::default()),
                 track: None,
                 sender: Mutex::new(None),
             });
@@ -748,6 +809,7 @@ impl ScreensInner {
             closed: AtomicBool::new(false),
             tasks: Mutex::new(Vec::new()),
             picture: Mutex::new(None),
+            meter: Mutex::new(Meter::default()),
             track: Some((track.clone(), ssrc)),
             sender: Mutex::new(None),
         });
@@ -811,5 +873,27 @@ impl ScreensInner {
         let sdp = pc.local_description().await.map(|d| d.sdp).unwrap_or_default();
         self.send("offer", peer, json!({ "sdp": sdp, "type": "offer" }));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+
+    #[test]
+    fn counts_pictures_and_bits_over_two_seconds() {
+        let mut meter = Meter::default();
+        for _ in 0..60 {
+            meter.note(5_000, 1920, 1080);
+        }
+        let s = meter.stats();
+        assert_eq!((s.width, s.height), (1920, 1080));
+        assert_eq!(s.fps, 30.0);
+        assert_eq!(s.kbps, 1200.0);
+    }
+
+    #[test]
+    fn nothing_seen_is_nothing() {
+        assert_eq!(Meter::default().stats(), StreamStats::default());
     }
 }

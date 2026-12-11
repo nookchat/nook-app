@@ -271,7 +271,7 @@ pub fn play_here(id: &str, clip: &Arc<Vec<f32>>) {
     }
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     ALONE.lock().insert(id.to_string(), stop.clone());
-    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::traits::{DeviceTrait, StreamTrait};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let clip = clip.clone();
     std::thread::spawn(move || {
