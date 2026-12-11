@@ -87,6 +87,9 @@ pub struct NookApp {
     pub space_menu: bool,
     /// The screens on the stage, as gpui holds their pictures.
     pub stage: crate::stage::Shown,
+    /// The conversation open on Home: its space's room and the other person's key.
+    pub home_dm: Option<(String, String)>,
+    pub home_join: Entity<TextInput>,
     /// The menu to pick a screen or window to share, while open.
     pub share_menu: Option<crate::share::ShareMenu>,
     pub share_generation: u64,
@@ -159,6 +162,7 @@ impl NookApp {
         });
         let welcome_server = cx.new(|cx| TextInput::new(cx, "https://your-server.example"));
         let field_a = cx.new(|cx| TextInput::new(cx, ""));
+        let home_join = cx.new(|cx| TextInput::new(cx, "Paste an invite link or code"));
         let link_input = cx.new(|cx| TextInput::new(cx, "Paste the link or code from your other device"));
         let field_b = cx.new(|cx| TextInput::new(cx, ""));
         let emoji_search = cx.new(|cx| TextInput::new(cx, "Find an emoji"));
@@ -171,6 +175,11 @@ impl NookApp {
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| this.on_composer(event, window, cx)));
+        subs.push(cx.subscribe_in(&home_join, window, |this, _, event: &InputEvent, window, cx| {
+            if *event == InputEvent::Submit {
+                this.join_from_home(window, cx)
+            }
+        }));
         subs.push(cx.subscribe_in(&welcome_name, window, |this, _, event: &InputEvent, window, cx| {
             if *event == InputEvent::Submit {
                 this.finish_welcome(window, cx)
@@ -345,6 +354,8 @@ impl NookApp {
             show_members: true,
             space_menu: false,
             stage: Default::default(),
+            home_dm: None,
+            home_join,
             share_menu: None,
             share_generation: 0,
             share_thumbs: Default::default(),
@@ -496,7 +507,7 @@ impl NookApp {
     pub fn space(&self) -> Option<Arc<Space>> {
         match &self.page {
             Page::Space(room) => registry::get(room),
-            Page::Home => None,
+            Page::Home => self.home_dm.as_ref().and_then(|(room, _)| registry::get(room)),
         }
     }
 
@@ -703,6 +714,13 @@ impl NookApp {
 
     /// The channel shown in a space: the one picked, or its first.
     pub fn channel_in(&self, space: &Space) -> String {
+        if self.page == Page::Home {
+            if let Some((room, key)) = &self.home_dm {
+                if *room == space.room.id {
+                    return format!("@{key}");
+                }
+            }
+        }
         if let Some(c) = self.picked.get(&space.room.id) {
             if c.starts_with('@') {
                 return c.clone();
@@ -1202,9 +1220,12 @@ impl Render for NookApp {
                 .child(if self.settings_open() {
                     self.render_settings(window, cx)
                 } else {
-                    match self.space() {
-                        Some(space) => self.render_space(space, window, cx).into_any_element(),
-                        None => self.render_home(cx).into_any_element(),
+                    match self.page.clone() {
+                        Page::Space(room) => match registry::get(&room) {
+                            Some(space) => self.render_space(space, window, cx).into_any_element(),
+                            None => self.render_home(window, cx).into_any_element(),
+                        },
+                        Page::Home => self.render_home(window, cx).into_any_element(),
                     }
                 })
                 .into_any_element()

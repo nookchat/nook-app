@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, FontWeight, SharedString, Window};
+use gpui::{div, prelude::*, px, relative, AnyElement, ClipboardItem, Context, FontWeight, SharedString, Window};
 use nook_core::me;
 use nook_core::registry;
 use nook_core::room::room_link;
@@ -12,7 +12,7 @@ use nook_core::space::Space;
 
 use crate::app::{Dialog, NookApp, Page};
 use crate::theme::{self, theme, Mode, DISPLAY};
-use crate::widgets::{avatar, badge, bar_face, button, field_frame, ghost, icon, icon_button, label, pill, presence_dot, Kind};
+use crate::widgets::{avatar, bar_face, button, field_frame, ghost, icon, icon_button, label, pill, presence_dot, Kind};
 
 impl NookApp {
     pub fn render_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -193,101 +193,261 @@ impl NookApp {
             .when(picked, |d| d.child(div().absolute().left(px(-12.)).top(px(8.)).w(px(4.)).h(px(32.)).rounded_r(px(4.)).bg(t.text_primary)))
     }
 
-    pub fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Home, as the other apps lay it out: your direct messages down the left, and on the right
+    /// the conversation picked, or the page to make, join and open spaces.
+    pub fn render_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let spaces = registry::all();
-        let listed = registry::listed();
-        div()
-            .id("home")
-            .flex_1()
-            .h_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .items_center()
-            .p(px(48.))
-            .gap(px(24.))
-            .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(40.)).line_height(px(44.)).child(format!("Hi, {}", me::display_name())))
-            .child(div().text_color(t.text_secondary).child(if spaces.is_empty() {
-                if listed {
-                    "Make a space for your people, or join one with an invite link."
-                } else {
-                    "Finding your spaces…"
-                }
-            } else {
-                "Pick a space on the left, or start another."
-            }))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(16.))
-                    .child(self.home_card("home-make", "plus", "Make a space", "A home for a group: channels, voice, notes.", cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Make, window, cx))))
-                    .child(self.home_card("home-join", "link", "Join a space", "Paste the invite link somebody sent you.", cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Join, window, cx))))
-                    .child(self.home_card("home-settings", "settings", "Settings", "Your name, the look, your servers.", cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx)))),
-            )
-            .child(self.render_home_directs(spaces, cx))
+        // A conversation whose space has gone shows the page instead.
+        if let Some((room, _)) = &self.home_dm {
+            if registry::get(room).is_none() {
+                self.home_dm = None;
+            }
+        }
+        let main: AnyElement = match self.home_dm.clone().and_then(|(room, key)| registry::get(&room).map(|s| (s, key))) {
+            Some((space, key)) => {
+                let channel = format!("@{key}");
+                self.refresh_messages(&space, &channel);
+                div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(self.render_chat(&space, &channel, window, cx)).children(self.render_emoji_panel(cx)).into_any_element()
+            }
+            None => self.render_home_page(spaces.clone(), window, cx).into_any_element(),
+        };
+        div().flex().flex_1().h_full().min_w_0().child(self.render_home_rail(spaces, cx)).child(div().flex().flex_1().min_w_0().h_full().bg(t.surface_0).child(main))
     }
 
-    fn render_home_directs(&self, spaces: Vec<Arc<Space>>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_home_rail(&mut self, spaces: Vec<Arc<Space>>, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mut rows: Vec<(f64, AnyElement)> = Vec::new();
-        for space in spaces {
+        let open = self.home_dm.clone();
+        for space in &spaces {
             let room = space.room.id.clone();
             let (directs, avatars, space_name) = {
                 let chat = space.chat.lock();
                 (chat.directs(), chat.log.avatars(), chat.log.space_name())
             };
+            let space_name = if space_name.is_empty() { "Unnamed space".to_string() } else { space_name };
             for d in directs {
                 let key = d.key.clone();
-                let go_room = room.clone();
-                let row = div()
-                    .id(SharedString::from(format!("home-dm-{room}-{key}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(10.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.hover()))
-                    .child(avatar(&key, &d.name, avatars.get(&key).map(String::as_str).unwrap_or(""), 32., cx))
-                    .child(div().flex_1().flex().flex_col().child(div().font_weight(FontWeight::SEMIBOLD).child(d.name.clone())).child(div().text_size(px(13.)).text_color(t.text_muted).child(format!("in {space_name}"))))
-                    .when(d.unread > 0, |r| r.child(badge(d.unread, true, cx)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.picked.insert(go_room.clone(), format!("@{key}"));
-                        this.go(Page::Space(go_room.clone()), window, cx);
-                    }));
+                let picked = open.as_ref().is_some_and(|(r, k)| *r == room && *k == key);
+                let go = (room.clone(), key.clone());
+                let row = self
+                    .rail_row(SharedString::from(format!("home-dm-{room}-{key}")), picked, d.unread > 0, cx)
+                    .min_h(px(48.))
+                    .child(avatar(&key, &d.name, avatars.get(&key).map(String::as_str).unwrap_or(""), 28., cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .line_height(px(17.))
+                            .child(div().truncate().child(d.name.clone()))
+                            .child(div().truncate().text_size(px(12.)).text_color(if picked { t.on_accent.opacity(0.8) } else { t.text_muted }).child(space_name.clone())),
+                    )
+                    .when(d.unread > 0, |r| r.child(pill(d.unread.to_string(), true, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_home_dm(go.0.clone(), go.1.clone(), window, cx)));
                 rows.push((d.last, row.into_any_element()));
             }
         }
         rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let empty = rows.is_empty();
+        let mut list = div().id("home-directs").flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.)).child(self.rail_heading("Direct messages", None, cx));
+        if empty {
+            list = list.child(div().px(px(10.)).py(px(8.)).text_size(px(13.)).text_color(t.text_muted).child(if registry::listed() { "No messages yet." } else { "Loading…" }));
+        }
+        list = list.children(rows.into_iter().map(|r| r.1));
+        let any = spaces.first().cloned();
         div()
-            .w(px(560.))
+            .relative()
+            .w(px(284.))
+            .h_full()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .when(!rows.is_empty(), |d| d.child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).pb(px(4.)).child("DIRECT MESSAGES")))
-            .children(rows.into_iter().take(30).map(|r| r.1))
+            .bg(t.pane())
+            .child(
+                div()
+                    .id("home-title")
+                    .flex_none()
+                    .min_h(px(56.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .pl(px(16.))
+                    .pr(px(14.))
+                    .cursor_pointer()
+                    .child(ghost(24., cx))
+                    .child(div().flex_1().min_w_0().truncate().font_family(DISPLAY).font_weight(FontWeight::EXTRA_BOLD).text_size(px(19.)).child("Home"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.home_dm = None;
+                        cx.notify();
+                    })),
+            )
+            .child(list)
+            .children(self.render_voice_panel(cx))
+            .child(self.render_me_panel(any.as_ref(), cx))
     }
 
-    fn home_card(&self, id: &'static str, icon_name: &str, title: &str, about: &str, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// Opens a conversation with somebody on Home, as its own page.
+    pub fn open_home_dm(&mut self, room: String, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.home_dm = Some((room, key));
+        self.side = None;
+        let handle = self.composer.read(cx).focus_handle_ref().clone();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// The page on Home with no conversation open: the name, make or join, and your spaces.
+    fn render_home_page(&mut self, mut spaces: Vec<Arc<Space>>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        div()
-            .id(id)
-            .w(px(200.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .p(px(20.))
-            .rounded(px(16.))
-            .bg(t.surface_1)
-            .border_1()
-            .border_color(t.border)
-            .cursor_pointer()
-            .hover(move |s| s.border_color(t.border_strong))
-            .child(div().size(px(40.)).rounded(px(12.)).bg(t.accent_soft).flex().items_center().justify_center().child(icon(icon_name, 20., t.accent_text)))
-            .child(div().font_weight(FontWeight::BOLD).child(title.to_string()))
-            .child(div().text_size(px(13.)).line_height(px(18.)).text_color(t.text_secondary).child(about.to_string()))
+        let card = || div().flex().flex_col().gap(px(8.)).pt(px(16.)).px(px(20.)).pb(px(20.)).rounded(px(16.)).bg(t.surface_1).border_1().border_color(t.border);
+        let eyebrow = |words: &'static str| div().text_size(px(13.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_primary).child(words);
+        let faint = |words: &'static str| div().text_size(px(12.)).line_height(px(17.)).text_color(t.text_muted).child(words);
+        let join_focused = self.home_join.read(cx).focus_handle_ref().is_focused(window);
+
+        let make = card()
+            .flex_1()
+            .flex_basis(relative(0.))
+            .min_w_0()
+            .child(eyebrow("New space"))
+            .child(faint("Start from a template for friends, gaming, study and more, or from scratch."))
+            .child(
+                div()
+                    .id("home-new-space")
+                    .mt(px(4.))
+                    .h(px(44.))
+                    .rounded(px(12.))
+                    .bg(t.accent)
+                    .text_color(t.on_accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .child(icon("plus", 16., t.on_accent))
+                    .child("New space")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Make, window, cx))),
+            );
+        let join = card().flex_1().flex_basis(relative(0.)).min_w_0().child(eyebrow("Join")).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_1().min_w_0().child(field_frame(join_focused, cx).child(self.home_join.clone())))
+                .child(
+                    div()
+                        .id("home-join")
+                        .flex_none()
+                        .h(px(40.))
+                        .px(px(14.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(t.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(move |s| s.bg(t.hover()))
+                        .child("Join")
+                        .child(icon("enter", 15., t.text_secondary))
+                        .on_click(cx.listener(|this, _, window, cx| this.join_from_home(window, cx))),
+                ),
+        );
+
+        spaces.sort_by(|a, b| {
+            let (x, y) = (a.note().map(|n| n.last_seen).unwrap_or(0.0), b.note().map(|n| n.last_seen).unwrap_or(0.0));
+            y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+        let mut list = div().flex().flex_col().gap(px(4.)).mx(px(-10.));
+        for space in spaces.iter().take(24) {
+            let room = space.room.id.clone();
+            let (name, picture) = {
+                let chat = space.chat.lock();
+                (chat.log.space_name(), chat.log.space_picture())
+            };
+            let name = if name.is_empty() { space.note().map(|n| n.title).filter(|t| !t.is_empty()).unwrap_or_else(|| "Unnamed space".into()) } else { name };
+            let seen = space.note().map(|n| n.last_seen).unwrap_or(0.0);
+            let group = SharedString::from(format!("home-space-{room}"));
+            let go = room.clone();
+            list = list.child(
+                div()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .min_h(px(60.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.surface_2))
+                    .child(div().size(px(42.)).rounded(px(12.)).overflow_hidden().flex_none().child(bar_face(&room, &name, &picture, 42., true, group, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                            .child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(when_label(seen, now))),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.go(Page::Space(go.clone()), window, cx))),
+            );
+        }
+        if spaces.is_empty() {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(32.))
+                    .child(ghost(96., cx))
+                    .child(div().font_weight(FontWeight::BOLD).text_size(px(16.)).child(if registry::listed() { "No spaces yet" } else { "Loading your spaces" }))
+                    .when(registry::listed(), |d| d.child(faint("Make one for your friends, or paste an invite."))),
+            );
+        }
+
+        div().id("home").flex_1().h_full().overflow_y_scroll().child(
+            div()
+                .w_full()
+                .max_w(px(1040.))
+                .mx_auto()
+                .px(px(28.))
+                .pt(px(28.))
+                .pb(px(40.))
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(ghost(40., cx))
+                        .child(div().font_family(DISPLAY).font_weight(FontWeight::EXTRA_BOLD).text_size(px(40.)).line_height(px(44.)).child("nook")),
+                )
+                .child(div().flex().gap(px(16.)).child(make).child(join))
+                .child(card().min_h(px(240.)).child(eyebrow("Your spaces")).child(list)),
+        )
+    }
+
+    /// Joins the space whose invite was pasted on Home.
+    pub fn join_from_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.home_join.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.home_join.update(cx, |f, cx| f.set_text("", cx));
+        self.field_a.update(cx, |f, cx| f.set_text(&text, cx));
+        self.dialog = Some(Dialog::Join);
+        self.submit_dialog(window, cx);
     }
 
     pub fn render_space(&mut self, space: Arc<Space>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -492,12 +652,6 @@ impl NookApp {
             }
         }
 
-        let me_name = me::display_name();
-        let my_picture = my_avatar(&avatars, &me_key);
-        let mine = space.said_by(&me_key).unwrap_or_default();
-        let my_status = mine.get("statusText").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let my_look = presence_look(&mine, true);
-        let panel_bg = t.surface_1;
         div()
             .relative()
             .w(px(284.))
@@ -534,8 +688,27 @@ impl NookApp {
             })
             .child(rail)
             .children(self.render_voice_panel(cx))
-            .child(
-                div()
+            .child(self.render_me_panel(Some(space), cx))
+            .when(self.space_menu, |d| d.child(self.render_space_menu(may_make, cx)))
+    }
+
+    /// You, at the bottom of the rail: your face, name and status, and Settings.
+    fn render_me_panel(&mut self, space: Option<&Arc<Space>>, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let (me_key, avatars) = match space {
+            Some(space) => {
+                let chat = space.chat.lock();
+                (chat.me.clone(), chat.log.avatars())
+            }
+            None => (String::from("you"), Arc::new(HashMap::new())),
+        };
+        let me_name = me::display_name();
+        let my_picture = my_avatar(&avatars, &me_key);
+        let mine = space.and_then(|s| s.said_by(&me_key)).unwrap_or_default();
+        let my_status = mine.get("statusText").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let my_look = presence_look(&mine, true);
+        let panel_bg = t.surface_1;
+        div()
                     .m(px(8.))
                     .min_h(px(52.))
                     .flex_none()
@@ -571,9 +744,7 @@ impl NookApp {
                                     .when(!my_status.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(my_status))),
                             ),
                     )
-                    .child(icon_button("settings", "cog", 19., cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx)))),
-            )
-            .when(self.space_menu, |d| d.child(self.render_space_menu(may_make, cx)))
+                    .child(icon_button("settings", "cog", 19., cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx))))
     }
 
     /// While in voice: where, how the calls are going, and the buttons for it.
@@ -1270,4 +1441,21 @@ fn restore_window(window: &Window) {
     }
     #[cfg(not(windows))]
     window.zoom_window();
+}
+
+/// When a space was last opened, in words: today, yesterday, 4 days ago, or the date.
+fn when_label(at_ms: f64, now_ms: f64) -> String {
+    if at_ms <= 0.0 {
+        return "not opened yet".into();
+    }
+    let days = ((now_ms - at_ms) / 86_400_000.0).floor() as i64;
+    match days {
+        i64::MIN..=0 => "today".into(),
+        1 => "yesterday".into(),
+        2..=29 => format!("{days} days ago"),
+        _ => {
+            let secs = (at_ms / 1000.0) as i64;
+            chrono::DateTime::from_timestamp(secs, 0).map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y").to_string()).unwrap_or_default()
+        }
+    }
 }
