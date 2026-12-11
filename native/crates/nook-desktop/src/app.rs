@@ -87,6 +87,13 @@ pub struct NookApp {
     pub space_menu: bool,
     /// The screens on the stage, as gpui holds their pictures.
     pub stage: crate::stage::Shown,
+    /// A picture or video open over the window.
+    pub viewer: Option<crate::viewer::Viewer>,
+    pub viewer_focus: FocusHandle,
+    /// Frames of the videos playing, as gpui holds them.
+    pub frames: crate::viewer::Frames,
+    /// Clips linked in messages, playing in the chat, by address.
+    pub clips: std::collections::HashMap<String, crate::viewer::ClipState>,
     /// The settings page, while it is open.
     pub settings: crate::settings::SettingsState,
     pub picker_for: Option<String>,
@@ -280,6 +287,17 @@ impl NookApp {
             }
         });
 
+        // A new frame of a video: drawn at once, but never more than once a frame.
+        let video_frames = crate::viewer::frames();
+        let videos = cx.spawn(async move |this, cx| {
+            while video_frames.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(15)).await;
+            }
+        });
+
         // A new picture of a shared screen: drawn at once, but never more than once a frame.
         let (pictures_tx, pictures) = async_channel::bounded::<()>(1);
         nook_media::screen::on_picture(move || {
@@ -323,6 +341,10 @@ impl NookApp {
             show_members: true,
             space_menu: false,
             stage: Default::default(),
+            viewer: None,
+            viewer_focus: cx.focus_handle(),
+            frames: Default::default(),
+            clips: Default::default(),
             settings: Default::default(),
             picker_for: None,
             side: None,
@@ -347,7 +369,7 @@ impl NookApp {
             generation: 0,
             focus,
             toast_seq: 0,
-            _tasks: vec![bridge, tick, media, voice, screens, opened],
+            _tasks: vec![bridge, tick, media, voice, screens, opened, videos],
             _subs: subs,
             listener,
         }
@@ -1161,6 +1183,7 @@ impl Focusable for NookApp {
 impl Render for NookApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_active = window.is_window_active();
+        self.sweep_videos(window);
         let t = theme(cx);
         let body = if !self.welcomed {
             self.render_welcome(window, cx).into_any_element()
@@ -1224,6 +1247,7 @@ impl Render for NookApp {
                     .relative()
                     .child(body)
             .children(self.dialog.clone().map(|d| self.render_dialog(d, window, cx)))
+            .children(self.render_viewer(window, cx))
             .children(self.busy.clone().map(|b| {
                 div()
                     .absolute()
@@ -1234,7 +1258,7 @@ impl Render for NookApp {
                     .justify_center()
                     .child(div().px(px(20.)).py(px(14.)).rounded(px(14.)).bg(t.surface_1).font_weight(FontWeight::SEMIBOLD).child(b))
             }))
-            .children((self.notify_offer && self.welcomed && self.dialog.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
+            .children((self.notify_offer && self.welcomed && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
             .children(self.toast.clone().map(|(text, _)| {
                 div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                     div().px(px(16.)).py(px(10.)).rounded(px(12.)).bg(t.brand).text_color(t.on_brand).text_size(px(14.)).shadow_lg().child(SharedString::from(text)),

@@ -344,15 +344,17 @@ impl NookApp {
                 }
                 body = body.child(content);
             }
+            // Every picture and video of the message, for the viewer to step through.
+            let viewable = crate::viewer::items_of(&row.server, &row.room, &m.files, &pictures);
             for (n, src) in pictures.iter().enumerate() {
-                body = body.child(self.render_web_picture(&id, n, src, &t, cx));
+                body = body.child(self.render_web_picture(&id, n, src, &viewable, &t, cx));
             }
             let media: Vec<&nook_core::clean::Attachment> = m.files.iter().filter(|f| f.is_image() || f.is_video()).collect();
             let (most_w, most_h) = if media.len() == 1 { (440., 340.) } else { (260., 220.) };
             if !media.is_empty() {
                 let mut tiles = div().flex().flex_wrap().gap(px(4.)).mt(px(4.));
-                for f in &media {
-                    tiles = tiles.child(self.render_tile(f, row, most_w, most_h, &t, cx));
+                for (k, f) in media.iter().enumerate() {
+                    tiles = tiles.child(self.render_tile(f, row, most_w, most_h, &viewable, pictures.len() + k, &t, cx));
                 }
                 body = body.child(tiles);
             }
@@ -650,10 +652,11 @@ impl NookApp {
     }
 
     /// A picture or a video sent as a file: the picture itself, or the video's first frame.
-    fn render_tile(&mut self, f: &nook_core::clean::Attachment, row: &RowContext, most_w: f32, most_h: f32, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_tile(&mut self, f: &nook_core::clean::Attachment, row: &RowContext, most_w: f32, most_h: f32, viewable: &[crate::viewer::ViewItem], at: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (w, h) = crate::media::fit(f.w, f.h, most_w, most_h);
         let shown = if f.is_image() { Some(crate::media::file(&row.server, &row.room, f)) } else { crate::media::poster(&row.server, &row.room, f) };
-        let (server, room, file) = (row.server.clone(), row.room.clone(), f.clone());
+        let items = viewable.to_vec();
         let video = f.is_video();
         let mut tile = div()
             .id(SharedString::from(format!("tile-{}", f.id)))
@@ -666,7 +669,7 @@ impl NookApp {
             .border_1()
             .border_color(t.border)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&server, &room, &file, false, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.open_viewer(items.clone(), at, window, cx)));
         match shown {
             Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
             Some(crate::media::Media::Failed) => tile = tile.child(div().size_full().flex().items_center().justify_center().text_size(px(12.)).text_color(t.text_muted).child("Could not open")),
@@ -688,17 +691,18 @@ impl NookApp {
         tile.into_any_element()
     }
 
-    /// A picture from a link in the text. A clip plays in the system's player.
-    fn render_web_picture(&mut self, id: &str, n: usize, src: &str, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// A picture from a link in the text, or a clip playing by itself, silent and looping.
+    fn render_web_picture(&mut self, id: &str, n: usize, src: &str, viewable: &[crate::viewer::ViewItem], t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let tag = crate::media::size_tag(src);
         let clip = nook_core::pictures::is_clip(src);
         let shown = if clip { None } else { Some(crate::media::web(src)) };
+        let (frame, clip_failed) = if clip { self.clip_frame(src) } else { (None, false) };
         let natural = match &shown {
             Some(crate::media::Media::Ready(image)) => image_size(image).or(tag),
-            _ => tag,
+            _ => frame.as_ref().map(|f| { let s = f.size(0); (s.width.0 as u32, s.height.0 as u32) }).or(tag),
         };
         let (w, h) = crate::media::fit(natural.map(|s| s.0), natural.map(|s| s.1), 320., 240.);
-        let url = src.to_string();
+        let items = viewable.to_vec();
         let mut tile = div()
             .id(SharedString::from(format!("pic-{id}-{n}")))
             .relative()
@@ -709,14 +713,18 @@ impl NookApp {
             .overflow_hidden()
             .bg(t.surface_1)
             .cursor_pointer()
-            .on_click(move |_, _, cx| cx.open_url(&url));
+            .on_click(cx.listener(move |this, _, window, cx| this.open_viewer(items.clone(), n, window, cx)));
         match shown {
             Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
             Some(crate::media::Media::Failed) => tile = tile.child(div().size_full().flex().items_center().justify_center().p(px(8.)).text_size(px(12.)).text_color(t.text_muted).child("Could not open the picture")),
             Some(crate::media::Media::Loading) => {}
-            None => {
-                tile = tile.border_1().border_color(t.border).child(div().absolute().inset_0().flex().items_center().justify_center().child(div().size(px(52.)).rounded(px(26.)).bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().child(icon("play", 22., gpui::white()))));
-            }
+            None => match frame {
+                Some(frame) => tile = tile.child(img(gpui::ImageSource::Render(frame)).size_full().object_fit(ObjectFit::Cover)),
+                None if clip_failed => {
+                    tile = tile.border_1().border_color(t.border).child(div().absolute().inset_0().flex().items_center().justify_center().child(div().size(px(52.)).rounded(px(26.)).bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().child(icon("play", 22., gpui::white()))));
+                }
+                None => tile = tile.border_1().border_color(t.border),
+            },
         }
         tile.into_any_element()
     }

@@ -19,6 +19,7 @@ mod sounds;
 mod stage;
 mod theme;
 mod update;
+mod viewer;
 mod views;
 mod widgets;
 
