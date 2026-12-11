@@ -54,6 +54,11 @@ pub enum Dialog {
     Poll,
     RenameNote,
     DeleteNote,
+    NewBoard,
+    RenameBoard,
+    DeleteBoard,
+    /// Words, or a sticky note, on the open whiteboard.
+    BoardWords,
 }
 
 /// What the message list is drawing, so it is only rebuilt when that changes.
@@ -95,6 +100,7 @@ pub struct NookApp {
     pub cameras: crate::cameras::Cameras,
     /// The note open, and the box its markdown is written in.
     pub open_note: Option<crate::notes::OpenNote>,
+    pub open_board: Option<crate::whiteboard::OpenBoard>,
     /// Adding to the soundboard and keeping it, and where its waves were last drawn.
     pub board: crate::sound_maker::Board,
     /// Where the status menu opened, while it is open.
@@ -449,6 +455,7 @@ impl NookApp {
             space_menu: false,
             stage: Default::default(),
             open_note: None,
+            open_board: None,
             board: Default::default(),
             status_menu: None,
             space_settings: None,
@@ -863,6 +870,7 @@ impl NookApp {
     pub fn pick_channel(&mut self, channel: String, window: &mut Window, cx: &mut Context<Self>) {
         self.save_note_now(cx);
         self.open_note = None;
+        self.open_board = None;
         if let Page::Space(room) = &self.page {
             self.picked.insert(room.clone(), channel);
         }
@@ -885,7 +893,9 @@ impl NookApp {
             Dialog::Make => ("Name your space", String::new(), ""),
             Dialog::Settings => ("Your name", me::display_name(), "https://your-server.example"),
             Dialog::NewChannel { .. } => ("new-channel", String::new(), ""),
-            Dialog::NewNote => ("Untitled", String::new(), ""),
+            Dialog::NewNote | Dialog::NewBoard => ("Untitled", String::new(), ""),
+            Dialog::RenameBoard => ("Untitled", self.board_title(), ""),
+            Dialog::BoardWords => ("Write something", self.board_writing_words(), ""),
             Dialog::StatusWords => ("Out for lunch", crate::status::mine().text, ""),
             Dialog::Poll => ("Tea or coffee?", String::new(), "Yes, No"),
             Dialog::RenameNote => ("Untitled", self.space().and_then(|s| {
@@ -899,8 +909,12 @@ impl NookApp {
             _ => ("", String::new(), ""),
         };
         let masked = matches!(dialog, Dialog::Password { .. });
+        // Words on a whiteboard can be on more than one line: shift and enter starts one.
+        let lines = dialog == Dialog::BoardWords;
         self.field_a.update(cx, |f, cx| {
             f.masked = masked;
+            f.multiline = lines;
+            f.max_lines = if lines { 6 } else { 12 };
             f.set_placeholder(a_hint.to_string(), cx);
             f.set_text(a_text, cx);
             f.select_all_text(cx);
@@ -1037,6 +1051,22 @@ impl NookApp {
             Some(Dialog::DeleteNote) => {
                 self.close_dialog(window, cx);
                 self.delete_note(cx);
+            }
+            Some(Dialog::NewBoard) => {
+                self.close_dialog(window, cx);
+                self.make_board(&a, cx);
+            }
+            Some(Dialog::RenameBoard) => {
+                self.close_dialog(window, cx);
+                self.rename_board(&a, cx);
+            }
+            Some(Dialog::DeleteBoard) => {
+                self.close_dialog(window, cx);
+                self.delete_board(cx);
+            }
+            Some(Dialog::BoardWords) => {
+                self.close_dialog(window, cx);
+                self.write_on_board(&a, cx);
             }
             _ => self.close_dialog(window, cx),
         }

@@ -43,6 +43,7 @@ impl NookApp {
 
     pub fn open_note_page(&mut self, space: &Arc<Space>, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.save_note_now(cx);
+        self.open_board = None;
         let Some(note) = find(space, &id) else { return };
         self.note_editor.update(cx, |f, cx| f.set_text(note.text.clone(), cx));
         self.open_note = Some(OpenNote { room: space.room.id.clone(), id, base: note.version.clone(), was: note.text.clone(), dirty_since: None, typed: 0 });

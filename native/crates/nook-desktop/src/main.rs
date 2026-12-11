@@ -29,6 +29,8 @@ mod side;
 mod sounds;
 mod stage;
 mod theme;
+mod tldraw;
+mod whiteboard;
 mod tray;
 mod update;
 mod viewer;
