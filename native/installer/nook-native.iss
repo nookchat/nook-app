@@ -38,7 +38,7 @@ Name: "desktopicon"; Description: "Put Nook on the desktop"; Flags: unchecked
 Source: "..\target\release\nook.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Nook Native"; Filename: "{app}\nook.exe"
+Name: "{autoprograms}\Nook Native"; Filename: "{app}\nook.exe"; AppUserModelID: "Nook.Native"
 Name: "{autodesktop}\Nook Native"; Filename: "{app}\nook.exe"; Tasks: desktopicon
 
 [Run]

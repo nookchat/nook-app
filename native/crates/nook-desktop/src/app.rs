@@ -105,6 +105,8 @@ pub struct NookApp {
     outbox_seq: u64,
     /// Messages with files on their way up.
     pub uploading: usize,
+    /// The window is in front: what it shows needs no notification.
+    pub window_active: bool,
     pub welcomed: bool,
     /// The welcome is on "I have an account".
     pub has_account: bool,
@@ -180,6 +182,10 @@ impl NookApp {
                 }
             }
             _ => {}
+        }));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            this.window_active = window.is_window_active();
+            cx.notify();
         }));
         subs.push(cx.subscribe_in(&search_input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Changed => cx.notify(),
@@ -305,6 +311,7 @@ impl NookApp {
             outbox: Vec::new(),
             outbox_seq: 0,
             uploading: 0,
+            window_active: true,
             welcomed,
             has_account: false,
             link_input,
@@ -322,6 +329,15 @@ impl NookApp {
 
     fn on_notices(&mut self, batch: Vec<Notice>, cx: &mut Context<Self>) {
         for n in &batch {
+            if let Notice::Space { room, what: SpaceNotice::Fresh(ids) } = n {
+                if let Some(space) = registry::get(room) {
+                    let seeing = match &self.page {
+                        Page::Space(shown) if shown == room && self.window_active => Some(self.channel_in(&space)),
+                        _ => None,
+                    };
+                    crate::notify::consider(&space, ids, seeing.as_deref());
+                }
+            }
             if let Notice::Space { room, what: SpaceNotice::Refused(_) } = n {
                 if self.page == Page::Space(room.clone()) {
                     self.say("You can't come into that space any more.", cx);
@@ -1050,6 +1066,7 @@ impl Focusable for NookApp {
 
 impl Render for NookApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_active = window.is_window_active();
         let t = theme(cx);
         let body = if !self.welcomed {
             self.render_welcome(window, cx).into_any_element()
