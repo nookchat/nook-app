@@ -243,10 +243,16 @@ impl NookApp {
         };
         let in_voice = nook_media::voice::voice_of(&space.room.id).and_then(|v| v.here()).is_some();
         let mut list = div().id("side-board").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(4.)).p(px(12.));
+        if can {
+            list = list.child(self.board_tools(space, cx));
+        }
+        let keeping = self.board.keeping && can;
         let hint = if !can {
             Some("Your level cannot use the soundboard.")
         } else if sounds.is_empty() {
-            Some("Nobody has added a sound here yet. Add them from Nook on the web or the other desktop app.")
+            Some("Nobody has added a sound here yet. Add one from a sound or video file.")
+        } else if keeping {
+            Some("Press a sound or a group to rename it, move it or take it off.")
         } else if !in_voice {
             Some("Join a voice channel to play sounds. Only the people in it hear them.")
         } else {
@@ -255,25 +261,45 @@ impl NookApp {
         if let Some(hint) = hint {
             list = list.child(div().p(px(4.)).pb(px(8.)).text_size(px(13.)).text_color(t.text_muted).child(hint));
         }
-        if !sounds.is_empty() {
+        if !sounds.is_empty() && !keeping {
             list = list.child(div().px(px(4.)).pb(px(8.)).text_size(px(12.)).text_color(t.text_muted).child("Right click a sound to hear it yourself first."));
         }
         // Sounds in no group first, then each group in its order.
-        let mut sections: Vec<(String, Vec<_>)> = vec![(String::new(), sounds.iter().filter(|s| s.group.is_empty() || !groups.iter().any(|g| g.id == s.group)).cloned().collect())];
+        let mut sections: Vec<(Option<nook_core::log::BoardGroup>, Vec<_>)> = vec![(None, sounds.iter().filter(|s| s.group.is_empty() || !groups.iter().any(|g| g.id == s.group)).cloned().collect())];
         for g in groups.iter() {
-            sections.push((format!("{} {}", g.emoji, g.label).trim().to_string(), sounds.iter().filter(|s| s.group == g.id).cloned().collect()));
+            sections.push((Some(g.clone()), sounds.iter().filter(|s| s.group == g.id).cloned().collect()));
         }
-        for (title, items) in sections {
-            if items.is_empty() {
+        for (group, items) in sections {
+            // An empty group shows only while the board is being kept, so it can be filled or taken off.
+            if items.is_empty() && !(keeping && group.is_some()) {
                 continue;
             }
-            if !title.is_empty() {
-                list = list.child(div().pt(px(10.)).pb(px(2.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child(title));
+            if let Some(g) = group {
+                let title = format!("{} {}", g.emoji, g.label).trim().to_string();
+                let mine = keeping && crate::sound_maker::may_change(space, &g.maker);
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("group-{}", g.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .pt(px(10.))
+                        .pb(px(2.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_muted)
+                        .child(title)
+                        .when(mine, |d| {
+                            d.cursor_pointer().child(icon("edit", 12., t.text_muted)).on_click(cx.listener(move |this, _, window, cx| this.edit_group(Some(&g), window, cx)))
+                        }),
+                );
             }
             let mut grid = div().flex().flex_wrap().gap(px(6.));
             for s in items {
                 let id = s.id.clone();
                 let preview_id = s.id.clone();
+                let mine = keeping && crate::sound_maker::may_change(space, &s.maker);
+                let sound = s.clone();
                 grid = grid.child(
                     div()
                         .id(SharedString::from(format!("sound-{}", s.id)))
@@ -287,11 +313,23 @@ impl NookApp {
                         .border_1()
                         .border_color(t.border)
                         .text_size(px(13.5))
-                        .when(can && in_voice, |d| d.cursor_pointer().hover(|s| s.bg(t.surface_2)))
-                        .when(!(can && in_voice), |d| d.opacity(0.55))
+                        .when(keeping, |d| d.cursor_pointer().hover(|s| s.bg(t.surface_2)).when(!mine, |d| d.opacity(0.55)))
+                        .when(!keeping && can && in_voice, |d| d.cursor_pointer().hover(|s| s.bg(t.surface_2)))
+                        .when(!keeping && !(can && in_voice), |d| d.opacity(0.55))
                         .child(div().text_size(px(16.)).child(if s.emoji.is_empty() { "🔊".to_string() } else { s.emoji.clone() }))
                         .child(div().max_w(px(200.)).truncate().child(s.label.clone()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.play_sound(&id, cx)))
+                        .when(mine, |d| d.child(icon("edit", 12., t.text_muted)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.board.keeping {
+                                if let Some(space) = this.space() {
+                                    if crate::sound_maker::may_change(&space, &sound.maker) {
+                                        this.edit_sound(&sound, window, cx);
+                                    }
+                                }
+                            } else {
+                                this.play_sound(&id, cx);
+                            }
+                        }))
                         .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, _, cx| {
                             if let Some(space) = this.space() {
                                 crate::sounds::preview(&space, &preview_id);

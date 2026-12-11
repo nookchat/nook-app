@@ -17,6 +17,7 @@ mod outbox;
 mod picture;
 mod settings;
 mod share;
+mod sound_maker;
 mod side;
 mod sounds;
 mod stage;

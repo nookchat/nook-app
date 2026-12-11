@@ -327,8 +327,82 @@ pub fn play_here(id: &str, clip: &Arc<Vec<f32>>) {
     });
 }
 
+/// Longest source a sound is cut from, and its biggest file.
+pub const SOURCE_MOST_SECONDS: f32 = 600.0;
+pub const SOURCE_MOST_BYTES: usize = 40 * 1024 * 1024;
+/// The biggest sound file the board takes, as the web app's.
+pub const MOST_SOUND_BYTES: usize = 2 * 1024 * 1024;
+/// The ends of a cut fade this long, so it does not click.
+const FADE_SECONDS: f32 = 0.008;
+
+/// The part of `samples` (mono at 48kHz) from `start` to `end` seconds, faded at both ends.
+pub fn cut(samples: &[f32], start: f32, end: f32) -> Vec<f32> {
+    let from = ((start.max(0.0) * RATE as f32) as usize).min(samples.len());
+    let to = ((end.max(0.0) * RATE as f32) as usize).clamp(from, samples.len());
+    let mut part = samples[from..to].to_vec();
+    let fade = ((FADE_SECONDS * RATE as f32) as usize).min(part.len() / 2);
+    let n = part.len();
+    for i in 0..fade {
+        let g = i as f32 / fade as f32;
+        part[i] *= g;
+        part[n - 1 - i] *= g;
+    }
+    part
+}
+
+/// Mono 48kHz samples as a 16-bit WAV file, which every Nook app plays.
+pub fn wav_of(samples: &[f32]) -> Vec<u8> {
+    let bytes = samples.len() * 2;
+    let mut out = Vec::with_capacity(44 + bytes);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + bytes as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&RATE.to_le_bytes());
+    out.extend_from_slice(&(RATE * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(bytes as u32).to_le_bytes());
+    for &v in samples {
+        let v = v.clamp(-1.0, 1.0);
+        let n = if v < 0.0 { v * 32768.0 } else { v * 32767.0 } as i16;
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+    out
+}
+
+/// The loudest point in each of `bins` even parts of `samples`, for drawing the wave.
+pub fn peaks(samples: &[f32], bins: usize) -> Vec<f32> {
+    if samples.is_empty() || bins == 0 {
+        return vec![0.0; bins];
+    }
+    (0..bins)
+        .map(|b| {
+            let from = b * samples.len() / bins;
+            let to = ((b + 1) * samples.len() / bins).max(from + 1).min(samples.len());
+            samples[from..to].iter().fold(0f32, |m, v| m.max(v.abs()))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cut_comes_back_as_it_went() {
+        let tone: Vec<f32> = (0..RATE as usize).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        let part = cut(&tone, 0.25, 0.75);
+        assert_eq!(part.len(), RATE as usize / 2);
+        assert_eq!(part[0], 0.0);
+        let wav = wav_of(&part);
+        let back = decode_plain(&wav).unwrap();
+        assert_eq!(back.len(), part.len());
+        assert!((back[1000] - part[1000]).abs() < 0.001);
+        assert_eq!(peaks(&tone, 10).len(), 10);
+    }
+
     use super::*;
 
     fn wav(rate: u32, channels: u16, samples: &[i16]) -> Vec<u8> {

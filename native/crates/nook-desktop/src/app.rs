@@ -92,6 +92,10 @@ pub struct NookApp {
     pub stage: crate::stage::Shown,
     /// The note open, and the box its markdown is written in.
     pub open_note: Option<crate::notes::OpenNote>,
+    /// Adding to the soundboard and keeping it, and where its waves were last drawn.
+    pub board: crate::sound_maker::Board,
+    pub wave_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    pub overview_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub note_editor: Entity<TextInput>,
     /// The GIF picker, while open, and what is typed to look for.
     pub gifs: Option<crate::gif::GifPicker>,
@@ -404,6 +408,9 @@ impl NookApp {
             space_menu: false,
             stage: Default::default(),
             open_note: None,
+            board: Default::default(),
+            wave_bounds: None,
+            overview_bounds: None,
             note_editor,
             gifs: None,
             gif_search,
@@ -1327,7 +1334,12 @@ impl Render for NookApp {
                 this.add_paths(list, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.share_menu.is_some() {
+                if ev.keystroke.key == "escape" && this.board.edit.is_some() {
+                    this.board.edit = None;
+                    cx.notify();
+                } else if ev.keystroke.key == "escape" && this.board.maker.is_some() {
+                    this.close_maker(cx);
+                } else if ev.keystroke.key == "escape" && this.share_menu.is_some() {
                     this.close_share_menu(window, cx);
                 } else if ev.keystroke.key == "escape" && this.stage.full && this.viewer.is_none() && this.dialog.is_none() {
                     this.leave_full_stage(window);
@@ -1355,6 +1367,8 @@ impl Render for NookApp {
             .children(self.dialog.clone().map(|d| self.render_dialog(d, window, cx)))
             .children(self.render_full_stage(window, cx))
             .children(self.render_share_menu(window, cx))
+            .children(self.render_sound_maker(window, cx))
+            .children(self.render_board_edit(window, cx))
             .children(self.render_viewer(window, cx))
             .children(self.busy.clone().map(|b| {
                 div()

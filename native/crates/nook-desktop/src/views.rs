@@ -903,6 +903,10 @@ impl NookApp {
                 this.space_menu = false;
                 this.open_dialog(Dialog::Invite, window, cx);
             })))
+            .child(item("menu-board", "music", "Soundboard", false).on_click(cx.listener(|this, _, window, cx| {
+                this.space_menu = false;
+                this.open_side(crate::side::Side::Board, window, cx);
+            })))
             .child(item("menu-text", "hash", "Make a text channel", false).on_click(cx.listener(|this, _, window, cx| {
                 this.space_menu = false;
                 this.open_dialog(Dialog::NewChannel { voice: false }, window, cx);
@@ -1354,6 +1358,7 @@ impl NookApp {
             .id("scrim")
             .absolute()
             .inset_0()
+            .occlude()
             .bg(t.scrim)
             .flex()
             .items_center()
