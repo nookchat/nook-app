@@ -17,6 +17,19 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-11-4',
+    title: 'The small Windows app does it all',
+    items: [
+      'Draw together on whiteboards, with pens, shapes, arrows, words and sticky notes.',
+      'Turn your camera on in voice channels and see everybody else\'s.',
+      'Make clips from your Steam and NVIDIA game recordings, and send them in a message.',
+      'Call people from your direct messages, and answer or decline when they call you.',
+      'Send voice messages, and see who is typing.',
+      'Set your status, ask polls, and change space and channel settings.',
+      'Close it to the tray, and click a video to pause it.',
+    ],
+  },
+  {
     id: '2026-12-11-3',
     title: 'The small Windows app catches up',
     items: [
