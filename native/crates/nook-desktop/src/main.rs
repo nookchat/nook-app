@@ -27,6 +27,7 @@ mod side;
 mod sounds;
 mod stage;
 mod theme;
+mod tray;
 mod update;
 mod viewer;
 mod views;
@@ -61,6 +62,9 @@ fn load_fonts(cx: &App) {
 }
 
 fn main() {
+    if tray::already_running() {
+        return;
+    }
     application().with_assets(Assets).run(|cx: &mut App| {
         // A first start beside the Electron app: be the same person, with the same servers.
         if let Some(done) = nook_core::import::adopt_if_new() {
@@ -83,6 +87,15 @@ fn main() {
             },
             |window, cx| {
                 let view = cx.new(|cx| app::NookApp::new(window, cx));
+                // Close puts the window away in the tray, as the Electron app does.
+                tray::start(window);
+                window.on_window_should_close(cx, |window, _| {
+                    if tray::keeps_in_tray() && tray::running() {
+                        tray::hide(window);
+                        return false;
+                    }
+                    true
+                });
                 // Follow the system's light or dark when the person has not picked one.
                 window
                     .observe_window_appearance(|window, cx| {
@@ -96,6 +109,7 @@ fn main() {
         .detach();
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
+                tray::remove();
                 nook_core::registry::stop_all();
                 cx.quit();
             }

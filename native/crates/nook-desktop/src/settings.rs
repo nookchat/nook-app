@@ -664,6 +664,10 @@ impl NookApp {
             .child(div().text_size(px(14.)).child(format!("Version {} · the native desktop app", env!("CARGO_PKG_VERSION"))))
             .child(note("Chat, voice and screens, wire-compatible with the web and Electron apps.", cx))
             .child(note(&format!("Your data on this computer: {dir}"), cx))
+            .child(switch_row("tray-close", "Close to the tray", "Close keeps Nook running in the tray. Quit it from the tray icon.", crate::tray::keeps_in_tray(), cx).on_click(cx.listener(|_, _, _, cx| {
+                crate::tray::set_keeps_in_tray(!crate::tray::keeps_in_tray());
+                cx.notify();
+            })))
             .into_any_element()
     }
 

@@ -58,7 +58,7 @@ impl NookApp {
                     let name = name_of(&space, &ring.from);
                     let place = space.chat.lock().log.space_name();
                     let place = if place.is_empty() { "a space".to_string() } else { place };
-                    crate::notify::show(format!("{name} is calling"), format!("In {place}"), None);
+                    crate::notify::show(format!("{name} is calling"), format!("In {place}"), Some(crate::notify::Target { room: space.room.id.clone(), channel: format!("@{}", ring.from) }));
                 }
                 self.ring = Some(Ring { room: space.room.id.clone(), id: ring.id, _sound: crate::cues::ring() });
             }

@@ -138,6 +138,7 @@ fn swap(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn restart(cx: &mut gpui::App) {
     if let Ok(exe) = std::env::current_exe() {
         nook_core::registry::stop_all();
+        crate::tray::remove();
         if std::process::Command::new(&exe).spawn().is_ok() {
             cx.quit();
         }

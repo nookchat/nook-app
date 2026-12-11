@@ -1214,7 +1214,13 @@ impl NookApp {
                             window.zoom_window();
                         }
                     }))
-                    .child(glyph_button("win-close", "win-close", true).on_click(|_, window, _| window.remove_window())),
+                    .child(glyph_button("win-close", "win-close", true).on_click(|_, window, _| {
+                        if crate::tray::keeps_in_tray() && crate::tray::running() {
+                            crate::tray::hide(window);
+                        } else {
+                            window.remove_window();
+                        }
+                    })),
             )
             .into_any_element()
     }

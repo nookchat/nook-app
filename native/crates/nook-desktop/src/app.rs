@@ -331,6 +331,9 @@ impl NookApp {
                 let now = crate::typing::any();
                 // Your status, also as it changes on your other devices.
                 crate::status::tell_all();
+                // The tray's dot: what would have notified you, as the Electron app counts it.
+                let loud: usize = registry::all().iter().map(|s| { let (_, mentions, direct) = s.unread(|_| false); mentions + direct }).sum();
+                crate::tray::set_unread(loud as u32);
                 if (now || was) && this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
@@ -358,12 +361,23 @@ impl NookApp {
             }
         });
 
+        // Quit Nook, from the tray.
+        let tray_events = crate::tray::events();
+        let tray_task = cx.spawn(async move |_, cx| {
+            while let Ok(crate::tray::Event::Quit) = tray_events.recv().await {
+                crate::tray::remove();
+                registry::stop_all();
+                let _ = cx.update(|cx| cx.quit());
+            }
+        });
+
         // A notification clicked: its space and channel open, and the window comes to the front.
         let clicked = crate::notify::clicks();
         let opened = cx.spawn_in(window, async move |this, cx| {
             while let Ok(target) = clicked.recv().await {
                 let gone = this
                     .update_in(cx, |this, window, cx| {
+                        crate::tray::bring_back();
                         window.activate_window();
                         if registry::get(&target.room).is_some() {
                             this.go(Page::Space(target.room.clone()), window, cx);
@@ -475,7 +489,7 @@ impl NookApp {
             generation: 0,
             focus,
             toast_seq: 0,
-            _tasks: vec![bridge, typists, tick, media, voice, screens, opened, videos],
+            _tasks: vec![bridge, typists, tick, media, voice, screens, opened, videos, tray_task],
             _subs: subs,
             listener,
         }
