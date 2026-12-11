@@ -1,6 +1,7 @@
 import type { SignalBus } from '../signal/bus'
 import type { Envelope } from '../signal/envelope'
 import { denoise, type Denoiser } from './denoise'
+import { buildEq, FLAT, isFlat, type Equalizer } from './eq'
 import { DEVICES_CHANGED, MIC_CHANGED, explainMicRefusal, micSettings, openMic, playOn } from './mic'
 import { shape, type Shaped } from './shaper'
 import { Talking } from './talking'
@@ -56,6 +57,8 @@ export class Voice {
   admit: ((peerId: string, channel: string) => boolean) | null = null
   /** From 0 to LOUDEST. */
   volumeOf: ((peerId: string) => number) | null = null
+  /** Each person's equalizer, by their session. */
+  eqOf: ((peerId: string) => readonly number[]) | null = null
   /** Null lets everybody talk. Whoever it says no to is not heard here, and this device keeps its own mic off. */
   mayTalk: ((peerId: string, channel: string) => boolean) | null = null
 
@@ -81,7 +84,7 @@ export class Voice {
   private switching = false
 
   private readonly onVolumes = (): void => {
-    for (const [peer, call] of this.calls) call.setVolume(this.loudness(peer))
+    for (const [peer, call] of this.calls) call.setVolume(this.loudness(peer), this.eqOf?.(peer) ?? FLAT)
   }
 
   private silenced(peerId: string): boolean {
@@ -429,7 +432,7 @@ export class Voice {
         this.onFailed?.(peerId)
       },
     })
-    call.setVolume(this.loudness(peerId))
+    call.setVolume(this.loudness(peerId), this.eqOf?.(peerId) ?? FLAT)
     call.setDeaf(this.deafened)
     this.calls.set(peerId, call)
     return call
@@ -450,6 +453,7 @@ function boostAudio(): AudioContext | null {
 
 interface Boost {
   source: MediaStreamAudioSourceNode
+  eq: Equalizer
   gain: GainNode
   out: HTMLAudioElement
 }
@@ -476,6 +480,7 @@ class Call {
   private closed = false
   private stream: MediaStream | null = null
   private level = 1
+  private eq: readonly number[] = FLAT
   private deaf = false
   private boost: Boost | null = null
 
@@ -619,19 +624,22 @@ class Call {
     this.hear()
   }
 
-  setVolume(level: number): void {
+  setVolume(level: number, eq: readonly number[] = FLAT): void {
     this.level = Math.max(0, level * micSettings().outputVolume)
+    this.eq = eq
     this.hear()
   }
 
-  // Up to full volume the audio element plays them. Louder goes through a gain,
-  // and the element stays on, muted: Chrome sends a remote stream to Web Audio
-  // only while an element plays it.
+  // Up to full volume, with no equalizer, the audio element plays them. Louder, or
+  // equalized, goes through Web Audio, and the element stays on, muted: Chrome sends
+  // a remote stream to Web Audio only while an element plays it.
   private hear(): void {
-    const ctx = this.level > 1 && this.stream && !this.closed ? this.boosted() : null
+    const shaped = this.level > 1 || !isFlat(this.eq)
+    const ctx = shaped && this.stream && !this.closed ? this.boosted() : null
     if (ctx && ctx.state !== 'running') void ctx.resume().then(() => this.hear(), () => undefined)
     if (ctx?.state === 'running' && this.boost) {
       this.boost.gain.gain.value = this.level
+      this.boost.eq.set(this.eq)
       this.boost.out.muted = this.deaf
       this.sink.muted = true
       return
@@ -647,9 +655,11 @@ class Call {
     if (this.boost) return ctx
     try {
       const source = ctx.createMediaStreamSource(this.stream)
+      const eq = buildEq(ctx, this.eq)
       const gain = ctx.createGain()
       const into = ctx.createMediaStreamDestination()
-      source.connect(gain).connect(into)
+      source.connect(eq.input)
+      eq.output.connect(gain).connect(into)
       // An element, not ctx.destination, so the chosen speakers play it.
       const out = document.createElement('audio')
       out.autoplay = true
@@ -658,7 +668,7 @@ class Call {
       document.body.append(out)
       playOn(out)
       playOrHold(out)
-      this.boost = { source, gain, out }
+      this.boost = { source, eq, gain, out }
       return ctx
     } catch {
       return null
@@ -671,6 +681,7 @@ class Call {
     this.boost = null
     try {
       boost.source.disconnect()
+      boost.eq.stop()
       boost.gain.disconnect()
     } catch {
       /* already gone */

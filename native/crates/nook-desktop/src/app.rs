@@ -18,6 +18,18 @@ use nook_core::space::{OpenSpace, Space};
 use crate::theme::{theme, SANS};
 use crate::widgets::input::{InputEvent, TextInput};
 
+gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice]);
+
+/// The shortcuts the web app has, with its keys: they work anywhere in the window, even while
+/// typing, since each needs Ctrl.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("ctrl-shift-m", ToggleMute, None),
+        gpui::KeyBinding::new("ctrl-shift-d", ToggleDeafen, None),
+        gpui::KeyBinding::new("ctrl-shift-s", ToggleShare, None),
+    ]);
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {
     Home,
@@ -874,6 +886,15 @@ impl Render for NookApp {
         div()
             .id("root")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ToggleMute, _, cx| this.toggle_mute(cx)))
+            .on_action(cx.listener(|this, _: &ToggleDeafen, _, cx| this.toggle_deafen(cx)))
+            .on_action(cx.listener(|this, _: &LeaveVoice, _, cx| this.leave_voice(cx)))
+            .on_action(cx.listener(|this, _: &ToggleShare, _, cx| {
+                match nook_media::voice::in_voice().and_then(|(room, _)| registry::get(&room)) {
+                    Some(space) => this.toggle_share(space, cx),
+                    None => this.say("Join a voice channel to share your screen.", cx),
+                }
+            }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && this.settings_open() && this.dialog.is_none() {
                     this.close_settings(window, cx);

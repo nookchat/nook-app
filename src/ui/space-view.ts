@@ -6,7 +6,9 @@ import type { Voice } from '../net/voice'
 import { UplinkMeter } from '../net/uplink'
 import { LISTENING_CHANGED, cleanListening, listeningNow, type Listening } from '../net/listening'
 import { PLAYING_CHANGED, cleanGameName, cleanSteamId, playingNow, type Playing } from '../net/playing'
-import { LOUDEST, mutedFor, setMutedFor, setVolumeFor, volumeFor, VOLUMES_CHANGED } from '../net/volume'
+import { eqFor, LOUDEST, mutedFor, setEqFor, setMutedFor, setVolumeFor, volumeFor, VOLUMES_CHANGED } from '../net/volume'
+import { eqEditor } from './eq-editor'
+import { isFlat } from '../net/eq'
 import { changeMic, cleanVoice, micSettings, MIC_CHANGED, VOICES, type VoiceId } from '../net/mic'
 import { gifs as serverGifs, preview, serverHasGifs } from '../net/server-api'
 import { formatSecret, messageLink, newPass, roomLink, setLinkSecret, type Room } from '../room'
@@ -4321,10 +4323,26 @@ export class SpaceView {
       paint()
     })
     paint()
+    // Their equalizer folds away under the volume, so the menu stays short.
+    const eqToggle = h('button', { class: 'switch-row menu-switch eq-toggle', type: 'button' }, [
+      h('span', { class: 'switch-words' }, [h('span', { class: 'switch-label', text: 'Equalizer' })]),
+      h('span', { class: 'tiny faint', text: isFlat(eqFor(key)) ? 'Off' : 'On' }),
+    ])
+    eqToggle.setAttribute('aria-expanded', 'false')
+    const eqHolder = h('div', { class: 'menu-eq' })
+    eqHolder.hidden = true
+    eqToggle.addEventListener('click', (ev) => {
+      ev.stopPropagation()
+      if (!eqHolder.firstChild) eqHolder.append(eqEditor(() => eqFor(key), (gains) => setEqFor(key, gains), true))
+      eqHolder.hidden = !eqHolder.hidden
+      eqToggle.setAttribute('aria-expanded', String(!eqHolder.hidden))
+    })
     return h('div', { class: 'menu-volume' }, [
       h('div', { class: 'row spread' }, [h('span', { class: 'menu-volume-label', text: `${name}’s volume` }), value]),
       range,
       mute,
+      eqToggle,
+      eqHolder,
     ])
   }
 

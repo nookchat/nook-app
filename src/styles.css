@@ -10988,3 +10988,60 @@ input[type="text"].gif-search,
 .me-panel button {
   border-radius: calc(var(--radius-lg) - 8px);
 }
+
+/* The equalizer: ready-made settings, then a slider for each band. */
+.eq-presets {
+  gap: 6px;
+}
+
+.eq-preset {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.eq-preset:hover {
+  background: var(--surface-2);
+}
+
+.eq-preset.on {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.eq-band {
+  display: grid;
+  grid-template-columns: 118px 1fr 56px;
+  align-items: center;
+  gap: 12px;
+}
+
+.eq-band-name {
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.eq-value {
+  text-align: right;
+}
+
+.eq-editor.compact .eq-band {
+  grid-template-columns: 1fr;
+  gap: 2px;
+}
+
+.eq-editor.compact .eq-band .eq-value {
+  display: none;
+}
+
+.menu-eq {
+  padding: 4px 0 6px;
+}

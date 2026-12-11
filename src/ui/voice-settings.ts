@@ -1,3 +1,4 @@
+import { eqEditor } from './eq-editor'
 import { fetchIce, serverTag } from '../backend'
 import { denoise, type Denoiser } from '../net/denoise'
 import {
@@ -354,6 +355,14 @@ export function voiceSettings(processing: HTMLElement | null = null): HTMLElemen
       'Mic test',
       h('div', { class: 'tiny faint', text: 'Talk, and watch the bar. Hear yourself plays back what others would hear.' }),
       h('div', { class: 'mic-test' }, [h('div', { class: 'row wrap' }, [testButton, hearButton]), which]),
+    ),
+    section(
+      'Your equalizer',
+      h('div', { class: 'tiny faint', text: 'Shapes your voice as everybody hears it. Try it with the mic test and Hear yourself.' }),
+      eqEditor(
+        () => micSettings().eq,
+        (eq) => changeMic({ eq }),
+      ),
     ),
     section(
       'Voice changer',

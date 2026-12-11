@@ -1,5 +1,6 @@
 import { LOUD_DB, MIC_CHANGED, QUIET_DB, micSettings } from './mic'
 import { watchContext } from './unlock'
+import { buildEq } from './eq'
 import { buildVoice, type Effect } from './voice-effects'
 
 /**
@@ -28,7 +29,10 @@ export function shape(input: MediaStream): Shaped {
   const analyser = ctx.createAnalyser()
   analyser.fftSize = 1024
   const out = ctx.createMediaStreamDestination()
-  source.connect(volume)
+  // Your equalizer first, then the volume, as the native app does it.
+  const eq = buildEq(ctx, micSettings().eq)
+  source.connect(eq.input)
+  eq.output.connect(volume)
   volume.connect(analyser)
   gate.connect(out)
 
@@ -77,6 +81,7 @@ export function shape(input: MediaStream): Shaped {
   const apply = (): void => {
     settings = micSettings()
     volume.gain.setTargetAtTime(settings.inputVolume, ctx.currentTime, 0.02)
+    eq.set(settings.eq)
     if (settings.voice !== voice) useVoice(settings.voice)
   }
   apply()
@@ -108,6 +113,7 @@ export function shape(input: MediaStream): Shaped {
     close: () => {
       window.clearInterval(timer)
       window.removeEventListener(MIC_CHANGED, apply)
+      eq.stop()
       building++
       effect?.stop()
       out.stream.getTracks().forEach((t) => t.stop())

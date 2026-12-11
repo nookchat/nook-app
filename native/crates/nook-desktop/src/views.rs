@@ -391,8 +391,12 @@ impl NookApp {
                 let game = said.get("playing").and_then(|v| v.as_str()).is_some_and(|p| !p.is_empty());
                 let talking = !muted && voice_here.as_ref().is_some_and(|v| v.talking(session));
                 let face = avatar(key, &shown, avatars.get(key).map(String::as_str).unwrap_or(""), 20., cx);
+                let who = key.clone();
                 rail = rail.child(
                     div()
+                        .id(SharedString::from(format!("in-voice-{session}")))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_dialog(Dialog::Profile(who.clone()), window, cx)))
                         .flex()
                         .items_center()
                         .gap(px(8.))
@@ -1113,6 +1117,9 @@ impl NookApp {
                                 this.pick_channel(format!("@{who}"), window, cx);
                             })))
                         });
+                    if *key != me_key {
+                        card = card.child(self.hearing_controls(key, cx));
+                    }
                 }
             }
             Dialog::LeaveSpace => {}

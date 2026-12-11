@@ -7,7 +7,7 @@ import { PLAYING_CHANGED, playingNow } from '../net/playing'
 import { loadStatus, STATUS_CHANGED } from '../store/status'
 import { pushAbout } from '../net/push'
 import { Voice } from '../net/voice'
-import { heardAt } from '../net/volume'
+import { eqFor, heardAt } from '../net/volume'
 import { deriveRoom, newPeerId, takePass, type Room } from '../room'
 import { rtcConfig } from '../rtc/config'
 import { KeyKeeper, SpaceKeys } from './keys'
@@ -259,6 +259,7 @@ export class SpaceRuntime {
     }
     voice.onFailed = (peer) => callNews({ kind: 'failed', space: this, peer })
     voice.volumeOf = (peer) => heardAt(this.keyOf(peer))
+    voice.eqOf = (peer) => eqFor(this.keyOf(peer))
     voice.mayTalk = (peer, channel) =>
       isCallChannel(channel) || this.chat.mayTalk(peer === this.selfId ? this.chat.me : this.keyOf(peer), channel)
     voice.onChange = () => {

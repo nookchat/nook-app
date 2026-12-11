@@ -1,3 +1,5 @@
+import { cleanGains, type Gains } from './eq'
+
 const KEY = 'nook.mic.v1'
 /** Sent when a mic setting changes, so a running call picks it up at once. */
 export const MIC_CHANGED = 'nook:mic'
@@ -54,6 +56,8 @@ export interface MicSettings {
   threshold: number
   /** The voice changer's effect. */
   voice: VoiceId
+  /** Your own voice's equalizer: five band gains in dB. */
+  eq: Gains
 }
 
 const DEFAULTS: MicSettings = {
@@ -66,6 +70,7 @@ const DEFAULTS: MicSettings = {
   autoSensitivity: true,
   threshold: -45,
   voice: 'off',
+  eq: [0, 0, 0, 0, 0],
 }
 
 function within(value: unknown, min: number, max: number, fallback: number): number {
@@ -89,6 +94,7 @@ export function micSettings(): MicSettings {
       autoSensitivity: saved.autoSensitivity !== false,
       threshold: within(saved.threshold, QUIET_DB, LOUD_DB, DEFAULTS.threshold),
       voice: cleanVoice(saved.voice),
+      eq: cleanGains(saved.eq),
     }
   } catch {
     return { ...DEFAULTS }

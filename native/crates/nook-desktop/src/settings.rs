@@ -10,6 +10,7 @@ use nook_core::book::{add_server, default_server, known_servers, own_servers, se
 use nook_core::me;
 use nook_core::registry;
 use nook_media::audio::{self, MicSettings, LOUD_DB, QUIET_DB};
+use nook_media::dsp::{BANDS, EQ_RANGE, PRESETS, VOICES};
 
 use crate::app::NookApp;
 use crate::theme::{self, theme, Mode, DISPLAY};
@@ -23,6 +24,9 @@ const TABS: &[(&str, &str, &str, &str)] = &[
     ("voice", "Voice & audio", "mic", "App settings"),
     ("about", "About", "info", ""),
 ];
+
+const MY_EQ: [&str; 5] = ["eq-0", "eq-1", "eq-2", "eq-3", "eq-4"];
+const PERSON_EQ: [&str; 5] = ["peq-0", "peq-1", "peq-2", "peq-3", "peq-4"];
 
 /// What the settings page holds while it is open.
 #[derive(Default)]
@@ -189,8 +193,111 @@ impl NookApp {
             "in-vol" => self.change_mic(|s| s.input_volume = (f * 200.0).round() / 100.0, cx),
             "out-vol" => self.change_mic(|s| s.output_volume = (f * 100.0).round() / 100.0, cx),
             "threshold" => self.change_mic(|s| s.threshold = (QUIET_DB + f * (LOUD_DB - QUIET_DB)).round(), cx),
-            _ => {}
+            "person-vol" => {
+                if let Some(key) = self.profile_key() {
+                    nook_media::people::set_volume(&key, (f * 200.0).round() / 100.0);
+                }
+                cx.notify();
+            }
+            _ => {
+                let gain = ((f * 2.0 - 1.0) * EQ_RANGE * 2.0).round() / 2.0;
+                if let Some(i) = MY_EQ.iter().position(|x| *x == id) {
+                    self.change_mic(|s| s.eq[i] = gain, cx);
+                } else if let Some(i) = PERSON_EQ.iter().position(|x| *x == id) {
+                    if let Some(key) = self.profile_key() {
+                        let mut gains = nook_media::people::heard(&key).eq;
+                        gains[i] = gain;
+                        nook_media::people::set_eq(&key, gains);
+                    }
+                    cx.notify();
+                }
+            }
         }
+    }
+
+    /// The person whose profile card is open.
+    pub fn profile_key(&self) -> Option<String> {
+        match &self.dialog {
+            Some(crate::app::Dialog::Profile(key)) => Some(key.clone()),
+            _ => None,
+        }
+    }
+
+    /// How you hear a person: their volume, a mute for you alone, and their equalizer.
+    pub fn hearing_controls(&self, key: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let t = theme(cx);
+        let heard = nook_media::people::heard(key);
+        let who = key.to_string();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_secondary).child("Volume"))
+                    .child(div().text_size(px(12.5)).text_color(t.text_muted).child(format!("{}%", (heard.volume * 100.0).round()))),
+            )
+            .child(self.slider("person-vol", heard.volume / nook_media::people::LOUDEST, None, heard.muted, cx))
+            .child(switch_row("person-mute", "Mute for me", "Only you stop hearing them", heard.muted, cx).on_click(cx.listener(move |_, _, _, cx| {
+                nook_media::people::set_muted(&who, !nook_media::people::heard(&who).muted);
+                cx.notify();
+            })))
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_secondary).child("Equalizer"))
+            .child(self.eq_editor(false, heard.eq, cx))
+    }
+
+    /// An equalizer: the ready-made settings, then a slider for each band. `mine` is your own
+    /// voice; otherwise the person whose card is open.
+    pub fn eq_editor(&self, mine: bool, gains: [f32; 5], cx: &mut Context<Self>) -> gpui::Div {
+        let t = theme(cx);
+        let ids = if mine { &MY_EQ } else { &PERSON_EQ };
+        let mut presets = div().flex().flex_wrap().gap(px(6.));
+        for (name, preset) in PRESETS {
+            let on = gains.iter().zip(preset.iter()).all(|(a, b)| (a - b).abs() < 0.05);
+            let preset = *preset;
+            presets = presets.child(
+                div()
+                    .id(SharedString::from(format!("{}-preset-{name}", if mine { "my" } else { "their" })))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(t.accent_soft).text_color(t.accent_text))
+                    .when(!on, |d| d.bg(t.surface_1).border_1().border_color(t.border).text_color(t.text_secondary).hover(|s| s.bg(t.surface_2)))
+                    .child(*name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if mine {
+                            this.change_mic(|s| s.eq = preset, cx);
+                        } else if let Some(key) = this.profile_key() {
+                            nook_media::people::set_eq(&key, preset);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        let mut bands = div().flex().flex_col().gap(px(2.));
+        for (i, (freq, name)) in BANDS.iter().enumerate() {
+            let g = gains[i];
+            let shown = if g.abs() < 0.05 { "0 dB".to_string() } else { format!("{g:+.1} dB") };
+            let hz = if *freq >= 1000. { format!("{}k", freq / 1000.) } else { format!("{freq}") };
+            bands = bands.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(div().w(px(118.)).flex_none().flex().gap(px(6.)).items_baseline().child(div().text_size(px(13.)).text_color(t.text_secondary).child(*name)).child(div().text_size(px(11.)).text_color(t.text_muted).child(format!("{hz}Hz"))))
+                    .child(div().flex_1().child(self.slider(ids[i], (g / EQ_RANGE + 1.0) / 2.0, None, false, cx)))
+                    .child(div().w(px(56.)).flex_none().text_right().text_size(px(12.5)).text_color(t.text_muted).child(shown)),
+            );
+        }
+        div().flex().flex_col().gap(px(10.)).child(presets).child(bands)
     }
 
     fn toggle_test(&mut self, cx: &mut Context<Self>) {
@@ -734,6 +841,39 @@ impl NookApp {
                 ),
         );
 
+        page = page.child(
+            self.section("Voice processing", cx)
+                .child(switch_row("p-echo", "Echo cancellation", "Takes what your speakers play back out of your mic", s.echo, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.echo = !s.echo, cx))))
+                .child(switch_row("p-denoise", "Noise suppression", "Quiets steady sounds: fans, hum, traffic", s.denoise, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.denoise = !s.denoise, cx))))
+                .child(switch_row("p-smart", "Smart noise removal", "A neural filter for keyboards, clicks and barking, on top", s.smart, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.smart = !s.smart, cx))))
+                .child(switch_row("p-gain", "Automatic gain", "Brings a quiet voice up and a loud one down", s.auto_gain, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.auto_gain = !s.auto_gain, cx)))),
+        );
+
+        page = page.child(self.section("Your equalizer", cx).child(note("Shapes your voice as everybody hears it. Try it with the mic test and Hear yourself.", cx)).child(self.eq_editor(true, s.eq, cx)));
+
+        let mut voices = div().grid().grid_cols(3).gap(px(8.));
+        for (id, label, about) in VOICES {
+            let on = s.voice == *id;
+            voices = voices.child(
+                div()
+                    .id(SharedString::from(format!("voice-{id}")))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(t.accent_soft).border_color(t.accent))
+                    .when(!on, |d| d.border_color(t.border).hover(|s| s.bg(t.surface_2)))
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(if on { t.accent_text } else { t.text_primary }).child(*label))
+                    .child(div().text_size(px(12.)).text_color(t.text_muted).truncate().child(*about))
+                    .on_click(cx.listener(move |this, _, _, cx| this.change_mic(|s| s.voice = id.to_string(), cx))),
+            );
+        }
+        page = page.child(self.section("Voice changer", cx).child(note("Everybody in your calls hears the voice you pick.", cx)).child(voices));
+
         let threshold_at = (s.threshold - QUIET_DB) / (LOUD_DB - QUIET_DB);
         let gate_colour = if s.auto_sensitivity || open { t.good() } else { t.text_muted };
         let gauge = self.slider("threshold", threshold_at, Some(meter(if engine.is_some() { level } else { 0.0 }, gate_colour).into_any_element()), s.auto_sensitivity, cx);
@@ -776,7 +916,7 @@ fn icon_button_text(id: &'static str, glyph: &str, label: &'static str, on: bool
         .child(label)
 }
 
-fn switch_row(id: &'static str, label: &'static str, about: &'static str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+pub fn switch_row(id: &'static str, label: &'static str, about: &'static str, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
     let t = theme(cx);
     div()
         .id(id)

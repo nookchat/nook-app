@@ -140,6 +140,121 @@ struct Source {
     volume: f32,
     resampler: Resampler,
     loud_at: Option<Instant>,
+    /// Whose sound it is, when it is a person: their volume, mute and equalizer go with the key.
+    key: Option<String>,
+    eq: crate::dsp::Equalizer,
+}
+
+impl Source {
+    fn new(volume: f32, out_rate: u32) -> Self {
+        Self { waiting: VecDeque::new(), playing: false, volume, resampler: Resampler::new(RATE, out_rate), loud_at: None, key: None, eq: crate::dsp::Equalizer::new([0.0; 5]) }
+    }
+}
+
+/// WebRTC's own audio processing, as a browser runs it under getUserMedia: echo cancellation,
+/// noise suppression, automatic gain and a high-pass filter. The echo canceller is told what the
+/// speakers play, so it can take that back out of the mic.
+struct Apm {
+    proc: Option<sonora::AudioProcessing>,
+    /// What the speakers play, brought to 48kHz and cut into 10ms.
+    resampler: Resampler,
+    render: Vec<f32>,
+    scratch: Vec<f32>,
+}
+
+/// 10ms at 48kHz: what the audio processing and RNNoise take at a time.
+const TEN_MS: usize = 480;
+
+impl Apm {
+    fn new(s: &MicSettings) -> Self {
+        let mut apm = Self { proc: None, resampler: Resampler::new(RATE, RATE), render: Vec::new(), scratch: vec![0.0; TEN_MS] };
+        apm.configure(s);
+        apm
+    }
+
+    fn configure(&mut self, s: &MicSettings) {
+        use sonora::config::{AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, NoiseSuppression};
+        if !(s.echo || s.denoise || s.auto_gain) {
+            self.proc = None;
+            return;
+        }
+        let config = sonora::Config {
+            high_pass_filter: Some(HighPassFilter::default()),
+            echo_canceller: s.echo.then(EchoCanceller::default),
+            noise_suppression: s.denoise.then(NoiseSuppression::default),
+            gain_controller2: s.auto_gain.then(|| GainController2 { adaptive_digital: Some(AdaptiveDigital::default()), ..Default::default() }),
+            ..Default::default()
+        };
+        match self.proc.as_mut() {
+            Some(p) => p.apply_config(config),
+            None => {
+                self.proc = Some(
+                    sonora::AudioProcessing::builder().config(config).capture_config(sonora::StreamConfig::new(RATE, 1)).render_config(sonora::StreamConfig::new(RATE, 1)).build(),
+                );
+            }
+        }
+    }
+
+    fn set_out_rate(&mut self, out_rate: u32) {
+        self.resampler = Resampler::new(out_rate, RATE);
+        self.render.clear();
+    }
+
+    /// What the speakers are about to play, at their own rate.
+    fn played(&mut self, mono: &[f32]) {
+        let Some(proc) = self.proc.as_mut() else { return };
+        self.resampler.run(mono, &mut self.render);
+        while self.render.len() >= TEN_MS {
+            let chunk: Vec<f32> = self.render.drain(..TEN_MS).collect();
+            let _ = proc.process_render_f32(&[&chunk], &mut [&mut self.scratch[..]]);
+        }
+        // The speakers ran ahead of the mic: the oldest goes, so the canceller does not fall behind.
+        if self.render.len() > TEN_MS * 20 {
+            self.render.clear();
+        }
+    }
+
+    /// The mic's 20ms, cleaned in place.
+    fn capture(&mut self, frame: &mut [f32]) {
+        let Some(proc) = self.proc.as_mut() else { return };
+        for chunk in frame.chunks_mut(TEN_MS) {
+            if chunk.len() != TEN_MS {
+                continue;
+            }
+            let src = chunk.to_vec();
+            // About what a sound card adds both ways; the canceller finds the rest itself.
+            let _ = proc.set_stream_delay_ms(40);
+            let _ = proc.process_capture_f32(&[&src], &mut [chunk]);
+        }
+    }
+}
+
+/// RNNoise, which takes 10ms at a time, on samples the size of 16-bit ones.
+struct Smart {
+    state: Box<nnnoiseless::DenoiseState<'static>>,
+    buf_in: Vec<f32>,
+    buf_out: Vec<f32>,
+}
+
+impl Smart {
+    fn new() -> Self {
+        Self { state: nnnoiseless::DenoiseState::new(), buf_in: vec![0.0; TEN_MS], buf_out: vec![0.0; TEN_MS] }
+    }
+
+    fn run(&mut self, frame: &mut [f32]) {
+        for chunk in frame.chunks_mut(TEN_MS) {
+            if chunk.len() != TEN_MS {
+                continue;
+            }
+            for (to, from) in self.buf_in.iter_mut().zip(chunk.iter()) {
+                *to = *from * 32768.0;
+            }
+            self.state.process_frame(&mut self.buf_out, &self.buf_in);
+            for (to, from) in chunk.iter_mut().zip(self.buf_out.iter()) {
+                *to = *from / 32768.0;
+            }
+        }
+    }
 }
 
 struct Mixer {
@@ -168,6 +283,9 @@ struct Mic {
     open_at: Option<Instant>,
     /// The mic test: what goes out is played back here too.
     echo_back: bool,
+    smart: Option<Smart>,
+    eq: crate::dsp::Equalizer,
+    changer: Option<crate::dsp::VoiceChanger>,
 }
 
 /// The quietest and loudest the meter and the threshold show, in dBFS, as in the web app.
@@ -190,11 +308,36 @@ pub struct MicSettings {
     /// On: the mic is always open. Off: it opens above `threshold`.
     pub auto_sensitivity: bool,
     pub threshold: f32,
+    /// Echo cancellation: what the speakers play is taken back out of the mic.
+    pub echo: bool,
+    /// Noise suppression, WebRTC's own, as a browser's driver does it.
+    pub denoise: bool,
+    /// Automatic gain: a quiet voice is brought up, a loud one down.
+    pub auto_gain: bool,
+    /// The neural denoiser (RNNoise), on top of the noise suppression.
+    pub smart: bool,
+    /// The voice changer's effect, by id.
+    pub voice: String,
+    /// Your own voice's equalizer: five band gains in dB.
+    pub eq: [f32; 5],
 }
 
 impl Default for MicSettings {
     fn default() -> Self {
-        Self { input: String::new(), output: String::new(), input_volume: 1.0, output_volume: 1.0, auto_sensitivity: true, threshold: -45.0 }
+        Self {
+            input: String::new(),
+            output: String::new(),
+            input_volume: 1.0,
+            output_volume: 1.0,
+            auto_sensitivity: true,
+            threshold: -45.0,
+            echo: true,
+            denoise: true,
+            auto_gain: true,
+            smart: true,
+            voice: "off".into(),
+            eq: [0.0; 5],
+        }
     }
 }
 
@@ -221,6 +364,12 @@ pub fn mic_settings() -> MicSettings {
         output_volume: within(saved.get("outputVolume"), 0.0, 1.0, d.output_volume),
         auto_sensitivity: saved.get("autoSensitivity").and_then(|v| v.as_bool()) != Some(false),
         threshold: within(saved.get("threshold"), QUIET_DB, LOUD_DB, d.threshold),
+        echo: saved.get("echo").and_then(|v| v.as_bool()) != Some(false),
+        denoise: saved.get("denoise").and_then(|v| v.as_bool()) != Some(false),
+        auto_gain: saved.get("gain").and_then(|v| v.as_bool()) != Some(false),
+        smart: saved.get("smart").and_then(|v| v.as_bool()) != Some(false),
+        voice: crate::dsp::clean_voice(saved.get("voice").and_then(|v| v.as_str()).unwrap_or("off")).to_string(),
+        eq: crate::dsp::gains_from(saved.get("eq")),
     };
     *held = Some(s.clone());
     s
@@ -243,6 +392,12 @@ pub fn set_mic_settings(next: MicSettings) {
     saved.insert("outputVolume".into(), serde_json::json!(next.output_volume));
     saved.insert("autoSensitivity".into(), next.auto_sensitivity.into());
     saved.insert("threshold".into(), serde_json::json!(next.threshold));
+    saved.insert("echo".into(), next.echo.into());
+    saved.insert("denoise".into(), next.denoise.into());
+    saved.insert("gain".into(), next.auto_gain.into());
+    saved.insert("smart".into(), next.smart.into());
+    saved.insert("voice".into(), next.voice.clone().into());
+    saved.insert("eq".into(), crate::dsp::gains_json(&next.eq));
     store.set_json(SETTINGS_KEY, &serde_json::Value::Object(saved));
     if let Some(engine) = running() {
         engine.apply(&next);
@@ -276,6 +431,7 @@ pub fn system_devices() -> (String, String) {
 pub struct Engine {
     mixer: Arc<Mutex<Mixer>>,
     mic: Arc<Mutex<Mic>>,
+    apm: Arc<Mutex<Apm>>,
     frames: broadcast::Sender<Bytes>,
     /// Tells the thread holding the streams to let them go.
     streams: Mutex<Arc<AtomicBool>>,
@@ -365,8 +521,12 @@ impl Engine {
             level_db: QUIET_DB,
             open_at: None,
             echo_back: false,
+            smart: settings.smart.then(Smart::new),
+            eq: crate::dsp::Equalizer::new(settings.eq),
+            changer: crate::dsp::VoiceChanger::new(&settings.voice),
         }));
-        let engine = Self { mixer, mic, frames, streams: Mutex::new(Arc::new(AtomicBool::new(true))) };
+        let apm = Arc::new(Mutex::new(Apm::new(&settings)));
+        let engine = Self { mixer, mic, apm, frames, streams: Mutex::new(Arc::new(AtomicBool::new(true))) };
         engine.reopen()?;
         Ok(engine)
     }
@@ -378,7 +538,17 @@ impl Engine {
             mic.gain = s.input_volume;
             mic.always_open = s.auto_sensitivity;
             mic.threshold = s.threshold;
+            match (s.smart, mic.smart.is_some()) {
+                (true, false) => mic.smart = Some(Smart::new()),
+                (false, true) => mic.smart = None,
+                _ => {}
+            }
+            mic.eq.set(s.eq);
+            if mic.changer.as_ref().map(|c| c.id()).unwrap_or("off") != crate::dsp::clean_voice(&s.voice) {
+                mic.changer = crate::dsp::VoiceChanger::new(&s.voice);
+            }
         }
+        self.apm.lock().configure(s);
         self.mixer.lock().master = s.output_volume;
     }
 
@@ -392,6 +562,7 @@ impl Engine {
         let stop_seen = stop.clone();
         let mixer = self.mixer.clone();
         let mic = self.mic.clone();
+        let apm = self.apm.clone();
         // The streams live on a thread of their own, and stop when told.
         std::thread::Builder::new()
             .name("nook-audio".into())
@@ -420,6 +591,9 @@ impl Engine {
                         m.resampler = Resampler::new(in_rate, RATE);
                         m.raw.clear();
                     }
+                    apm.lock().set_out_rate(out_rate);
+                    let apm_in = apm.clone();
+                    let apm_out = apm.clone();
 
                     let mic_in = mic.clone();
                     let mixer_echo = mixer.clone();
@@ -431,12 +605,26 @@ impl Engine {
                         mic.raw.extend_from_slice(&fresh);
                         while mic.raw.len() >= FRAME {
                             let mut frame: Vec<f32> = mic.raw.drain(..FRAME).collect();
-                            if TEST_TONE.load(Ordering::Relaxed) {
+                            let tone = TEST_TONE.load(Ordering::Relaxed);
+                            if tone {
                                 frame.iter_mut().enumerate().for_each(|(i, s)| *s = (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / RATE as f32).sin() * 0.3);
+                            } else {
+                                // As the web app: the driver's cleaning, then RNNoise, then the
+                                // equalizer, the input volume and the voice changer; the gate last.
+                                apm_in.lock().capture(&mut frame);
+                                if let Some(smart) = mic.smart.as_mut() {
+                                    smart.run(&mut frame);
+                                }
+                                mic.eq.run(&mut frame);
                             }
                             let gain = mic.gain;
                             if (gain - 1.0).abs() > 1e-3 {
                                 frame.iter_mut().for_each(|s| *s *= gain);
+                            }
+                            if !tone {
+                                if let Some(changer) = mic.changer.as_mut() {
+                                    changer.run(&mut frame);
+                                }
                             }
                             let level = rms(&frame);
                             let db = if level > 0.0 { 20.0 * level.log10() } else { -120.0 };
@@ -522,9 +710,11 @@ impl Engine {
                                 }
                             }
                         }
+                        drop(mixer);
                         for s in mixed.iter_mut() {
                             *s = s.clamp(-1.0, 1.0);
                         }
+                        apm_out.lock().played(&mixed);
                         mixed.clone()
                     };
                     let out_stream = match out_cfg.sample_format() {
@@ -625,7 +815,30 @@ impl Engine {
     pub fn add_source(&self, id: &str, volume: f32) {
         let mut mixer = self.mixer.lock();
         let rate = mixer.out_rate;
-        mixer.sources.entry(id.to_string()).or_insert(Source { waiting: VecDeque::new(), playing: false, volume, resampler: Resampler::new(RATE, rate), loud_at: None });
+        mixer.sources.entry(id.to_string()).or_insert_with(|| Source::new(volume, rate));
+    }
+
+    /// A person's sound: their volume, mute and equalizer, as you keep them for their key.
+    pub fn add_person(&self, id: &str, key: &str) {
+        let heard = crate::people::heard(key);
+        let mut mixer = self.mixer.lock();
+        let rate = mixer.out_rate;
+        let source = mixer.sources.entry(id.to_string()).or_insert_with(|| Source::new(1.0, rate));
+        source.key = Some(key.to_string());
+        source.volume = heard.level();
+        source.eq.set(heard.eq);
+    }
+
+    /// Reads each person's volume, mute and equalizer again, after one changed.
+    pub fn refresh_people(&self) {
+        let mut mixer = self.mixer.lock();
+        for source in mixer.sources.values_mut() {
+            if let Some(key) = &source.key {
+                let heard = crate::people::heard(key);
+                source.volume = heard.level();
+                source.eq.set(heard.eq);
+            }
+        }
     }
 
     pub fn remove_source(&self, id: &str) {
@@ -640,10 +853,11 @@ impl Engine {
 
     /// Decoded sound from somebody, at 48kHz.
     pub fn push(&self, id: &str, pcm: &[i16]) {
-        let samples: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
+        let mut samples: Vec<f32> = pcm.iter().map(|s| *s as f32 / 32768.0).collect();
         let loud = rms(&samples) > TALK_LEVEL;
         let mut mixer = self.mixer.lock();
         let Some(source) = mixer.sources.get_mut(id) else { return };
+        source.eq.run(&mut samples);
         if loud {
             source.loud_at = Some(Instant::now());
         }
@@ -663,6 +877,27 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleaning_keeps_up_with_the_mic() {
+        let settings = MicSettings::default();
+        let mut apm = Apm::new(&settings);
+        apm.set_out_rate(44_100);
+        let mut smart = Smart::new();
+        let started = Instant::now();
+        let frames = 100; // two seconds of sound
+        for n in 0..frames {
+            let speaker: Vec<f32> = (0..882).map(|i| ((n * 882 + i) as f32 * 0.03).sin() * 0.2).collect();
+            apm.played(&speaker);
+            let mut frame: Vec<f32> = (0..FRAME).map(|i| ((n * FRAME + i) as f32 * 0.05).sin() * 0.1 + (rand::random::<f32>() - 0.5) * 0.02).collect();
+            apm.capture(&mut frame);
+            smart.run(&mut frame);
+            assert!(frame.iter().all(|s| s.is_finite()));
+        }
+        let each = started.elapsed() / frames as u32;
+        // 20ms of sound must take well under 20ms to clean, even in a slow build.
+        assert!(each < Duration::from_millis(10), "{each:?} for each 20ms");
+    }
 
     #[test]
     fn opus_goes_both_ways() {

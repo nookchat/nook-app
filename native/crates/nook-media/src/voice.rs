@@ -173,11 +173,13 @@ impl PeerConnectionEventHandler for Handler {
         let kind = track.kind().await;
         let peer = self.peer.clone();
         let task = if kind == RtpCodecKind::Audio {
-            let deaf = voice.state.lock().deafened;
+            let key = voice.space().map(|space| space.key_of(&peer));
             rt::spawn(async move {
                 let Some(engine) = audio::running() else { return };
-                engine.add_source(&peer, 1.0);
-                let _ = deaf;
+                match &key {
+                    Some(key) if !key.is_empty() => engine.add_person(&peer, key),
+                    _ => engine.add_source(&peer, 1.0),
+                }
                 let Some(mut decoder) = Decoder::new() else { return };
                 let mut last: Option<u16> = None;
                 while let Some(event) = track.poll().await {

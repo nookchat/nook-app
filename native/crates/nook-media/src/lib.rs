@@ -2,6 +2,8 @@
 //! person in a voice channel, Opus sound, and H.264 pictures of shared screens.
 
 pub mod audio;
+pub mod dsp;
 pub mod link;
+pub mod people;
 pub mod screen;
 pub mod voice;
