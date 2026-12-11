@@ -1,0 +1,3 @@
+target/
+# An example of the UI library, never built here.
+vendor/gpui/examples/image/black-cat-typing.gif

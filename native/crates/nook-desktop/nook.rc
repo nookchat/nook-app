@@ -1,0 +1,2 @@
+// The app's icon, the same as the Electron app's. gpui shows resource 1 on each window.
+1 ICON "assets/nook.ico"

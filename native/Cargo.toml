@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/nook-core", "crates/nook-desktop", "crates/nook-media"]
+
+[workspace.package]
+version = "0.3.26"
+edition = "2021"
+license = "UNLICENSED"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# gpui 0.3.0 uses two standard-library APIs (`str::trim_prefix`, `mem::DropGuard`) that are not
+# stable on this toolchain (rustc 1.99). The copies in vendor/ differ from the published crates
+# only there: see vendor/README.md.
+[patch.crates-io]
+gpui-macros = { path = "vendor/gpui-macros" }
+gpui = { path = "vendor/gpui" }

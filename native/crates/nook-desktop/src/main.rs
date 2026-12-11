@@ -1,0 +1,85 @@
+//! Nook for the desktop.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod chat;
+mod format;
+mod media;
+mod picture;
+mod settings;
+mod stage;
+mod theme;
+mod update;
+mod views;
+mod widgets;
+
+use std::borrow::Cow;
+
+use anyhow::Result;
+use gpui::{px, size, App, AppContext, AssetSource, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui_platform::application;
+use rust_embed::RustEmbed;
+
+#[derive(RustEmbed)]
+#[folder = "assets"]
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(Self::get(path).map(|f| f.data))
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(Self::iter().filter(|p| p.starts_with(path)).map(|p| SharedString::from(p.to_string())).collect())
+    }
+}
+
+fn load_fonts(cx: &App) {
+    let fonts: Vec<Cow<'static, [u8]>> = Assets::iter().filter(|p| p.starts_with("fonts/")).filter_map(|p| Assets::get(&p)).map(|f| f.data).collect();
+    if let Err(e) = cx.text_system().add_fonts(fonts) {
+        log::warn!("fonts: {e:#}");
+    }
+}
+
+fn main() {
+    application().with_assets(Assets).run(|cx: &mut App| {
+        // A first start beside the Electron app: be the same person, with the same servers.
+        if let Some(done) = nook_core::import::adopt_if_new() {
+            log::info!("came over from the Nook app: {} settings", done.keys);
+        }
+        update::start();
+        load_fonts(cx);
+        theme::init(cx);
+        widgets::input::bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some("Nook".into()), appears_transparent: true, ..Default::default() }),
+                window_min_size: Some(size(px(720.), px(480.))),
+                ..Default::default()
+            },
+            |window, cx| {
+                let view = cx.new(|cx| app::NookApp::new(window, cx));
+                // Follow the system's light or dark when the person has not picked one.
+                window
+                    .observe_window_appearance(|window, cx| {
+                        let mode = theme::mode(cx);
+                        theme::follow_system(mode, window, cx);
+                    })
+                    .detach();
+                view
+            },
+        )
+        .detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                nook_core::registry::stop_all();
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

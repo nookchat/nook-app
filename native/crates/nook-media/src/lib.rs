@@ -1,0 +1,7 @@
+//! Voice and screens for the desktop app, wire-compatible with the web app: WebRTC calls to each
+//! person in a voice channel, Opus sound, and H.264 pictures of shared screens.
+
+pub mod audio;
+pub mod link;
+pub mod screen;
+pub mod voice;

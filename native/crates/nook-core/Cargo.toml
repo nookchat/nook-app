@@ -1,0 +1,33 @@
+[package]
+name = "nook-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = "2"
+ryu-js = "1"
+sha2 = "0.10"
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"
+k256 = { version = "0.13", features = ["schnorr", "ecdh", "arithmetic"] }
+rand = "0.8"
+base64 = "0.22"
+hex = "0.4"
+url = "2"
+regex = "1"
+unicode-segmentation = "1"
+parking_lot = "0.12"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+dirs = "5"
+log = "0.4"
+once_cell = "1"
+rusty-leveldb = "3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }

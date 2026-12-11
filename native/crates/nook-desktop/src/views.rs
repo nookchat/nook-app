@@ -1,0 +1,1236 @@
+//! The screens around the chat: welcome, the space bar, home, the channel rail, the people list
+//! and the dialogs.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, FontWeight, SharedString, Window};
+use nook_core::me;
+use nook_core::registry;
+use nook_core::room::room_link;
+use nook_core::space::Space;
+
+use crate::app::{Dialog, NookApp, Page};
+use crate::theme::{self, theme, Mode, DISPLAY};
+use crate::widgets::{avatar, badge, bar_face, button, field_frame, ghost, icon, icon_button, label, pill, presence_dot, Kind};
+
+impl NookApp {
+    pub fn render_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let needs_server = nook_core::book::known_servers().is_empty();
+        let name_focused = self.welcome_name.read(cx).focus_handle_ref().is_focused(window);
+        let server_focused = self.welcome_server.read(cx).focus_handle_ref().is_focused(window);
+        let link_focused = self.link_input.read(cx).focus_handle_ref().is_focused(window);
+        let mut card = div()
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .p(px(32.))
+            .rounded(px(20.))
+            .bg(t.surface_1)
+            .border_1()
+            .border_color(t.border)
+            .shadow_lg();
+        if !self.has_account {
+            card = card
+                .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(32.)).line_height(px(36.)).child("Welcome to Nook"))
+                .child(div().text_color(t.text_secondary).child("Spaces for your people. What should they call you?"))
+                .child(label("Your name", cx))
+                .child(field_frame(name_focused, cx).child(self.welcome_name.clone()))
+                .when(needs_server, |d| {
+                    d.child(label("Server", cx))
+                        .child(field_frame(server_focused, cx).child(self.welcome_server.clone()))
+                        .child(div().text_size(px(13.)).text_color(t.text_muted).child("Spaces meet on a Nook server. Paste the address of one you trust or run."))
+                })
+                .children(self.error.clone().map(|e| div().text_size(px(14.)).text_color(t.danger).child(e)))
+                .child(button("welcome-go", "Get started", Kind::Primary, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.finish_welcome_click(window, cx))))
+                .child(button("welcome-account", "I have an account", Kind::Ghost, cx).w_full().on_click(cx.listener(|this, _, window, cx| {
+                    this.has_account = true;
+                    this.error = None;
+                    crate::widgets::input::focus(&this.link_input, window, cx);
+                    cx.notify();
+                })));
+        } else {
+            card = card
+                .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(28.)).line_height(px(34.)).child("Bring your account"))
+                .child(div().text_color(t.text_secondary).text_size(px(14.)).child("You stay the same person, in the same spaces, with the same name."));
+            if self.electron_found {
+                card = card
+                    .child(button("bring-over", "Use my account from the Nook app on this computer", Kind::Accent, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.bring_over(window, cx))))
+                    .child(div().h(px(1.)).bg(t.border));
+            }
+            card = card
+                .child(label("From another device", cx))
+                .child(div().text_size(px(13.)).text_color(t.text_muted).child("On a device where you're signed in, open Settings, then Link a device, and paste its link here."))
+                .child(field_frame(link_focused, cx).child(self.link_input.clone()))
+                .child(button("take-link", "Link", Kind::Primary, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.take_link(window, cx))));
+            match self.waiting.clone() {
+                Some(w) => {
+                    card = card.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(8.))
+                            .p(px(16.))
+                            .rounded(px(14.))
+                            .bg(t.surface_2)
+                            .child(div().text_size(px(13.)).text_color(t.text_secondary).child("Or type this code on the other device:"))
+                            .child(div().font_family(theme::MONO).font_weight(FontWeight::BOLD).text_size(px(28.)).line_height(px(36.)).text_color(t.accent_text).child(w.code.clone()))
+                            .child(div().text_size(px(12.)).text_color(t.text_muted).child(format!("Server: {}  ·  waiting…", nook_core::server::server_tag(&w.server))))
+                            .child(button("stop-wait", "Stop", Kind::Ghost, cx).on_click(cx.listener(|this, _, _, cx| this.stop_waiting(cx)))),
+                    );
+                }
+                None => {
+                    card = card.child(button("show-code", "Show a code to type on the other device", Kind::Secondary, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.show_code(window, cx))));
+                }
+            }
+            card = card
+                .children(self.error.clone().map(|e| div().text_size(px(14.)).text_color(t.danger).child(e)))
+                .child(button("welcome-back", "Back", Kind::Ghost, cx).w_full().on_click(cx.listener(|this, _, window, cx| {
+                    this.stop_waiting(cx);
+                    this.has_account = false;
+                    this.error = None;
+                    crate::widgets::input::focus(&this.welcome_name, window, cx);
+                })));
+        }
+        div().id("welcome").size_full().flex().items_center().justify_center().overflow_y_scroll().bg(t.surface_0).child(card)
+    }
+
+    pub fn finish_welcome_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.welcome_name.update(cx, |_, cx| cx.emit(crate::widgets::input::InputEvent::Submit));
+        let _ = window;
+    }
+
+    /// The far left: Home with the ghost, a round face for each space, and Add.
+    pub fn render_space_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let mut spaces = registry::all();
+        spaces.sort_by(|a, b| {
+            let (x, y) = (a.note().map(|n| n.last_seen).unwrap_or(0.0), b.note().map(|n| n.last_seen).unwrap_or(0.0));
+            y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.room.id.cmp(&b.room.id))
+        });
+        let home = self.page == Page::Home;
+        let home_group = SharedString::from("bar-home");
+        let mut bar = div()
+            .id("space-bar")
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .w(px(72.))
+            .h_full()
+            .flex_none()
+            .py(px(12.))
+            .bg(t.surface_bar)
+            .overflow_y_scroll()
+            .child(
+                self.bar_item("home", home, home_group.clone(), cx)
+                    .child(
+                        div()
+                            .size(px(48.))
+                            .rounded(px(if home { 16. } else { 24. }))
+                            .group_hover(home_group, |s| s.rounded(px(16.)))
+                            .bg(if home { t.accent_soft } else { t.surface_1 })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(ghost(30., cx)),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.go(Page::Home, window, cx))),
+            )
+            .child(div().flex_none().w(px(32.)).h(px(2.)).rounded(px(2.)).bg(t.border));
+        for space in spaces {
+            let room = space.room.id.clone();
+            let picked = self.page == Page::Space(room.clone());
+            let (name, picture) = {
+                let chat = space.chat.lock();
+                (chat.log.space_name(), chat.log.space_picture())
+            };
+            let name = if name.is_empty() { space.note().map(|n| n.title).filter(|t| !t.is_empty()).unwrap_or_else(|| "Unnamed space".into()) } else { name };
+            let (count, mentions, direct) = space.unread(|_| false);
+            let group = SharedString::from(format!("bar-{room}"));
+            let face = bar_face(&room, &name, &picture, 48., picked, group.clone(), cx);
+            let go = room.clone();
+            let loud = mentions + direct;
+            bar = bar.child(
+                self.bar_item(SharedString::from(format!("space-{room}")), picked, group, cx)
+                    .child(face)
+                    .when(count > 0 && !picked, |d| d.child(div().absolute().left(px(-12.)).top(px(20.)).w(px(4.)).h(px(8.)).rounded_r(px(4.)).bg(t.text_primary)))
+                    .when(loud > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .right(px(-7.))
+                                .bottom(px(-7.))
+                                .p(px(3.))
+                                .rounded(px(14.))
+                                .bg(t.surface_bar)
+                                .child(div().min_w(px(20.)).h(px(20.)).px(px(5.)).rounded(px(10.)).bg(t.danger).text_color(t.surface_0).text_size(px(11.)).font_weight(FontWeight::BOLD).flex().items_center().justify_center().child(if loud > 99 { "99+".to_string() } else { loud.to_string() })),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| this.go(Page::Space(go.clone()), window, cx))),
+            );
+        }
+        let add_group = SharedString::from("bar-add");
+        bar.child(
+            self.bar_item("make", false, add_group.clone(), cx)
+                .child(div().size(px(48.)).rounded(px(24.)).group_hover(add_group, |s| s.rounded(px(16.))).bg(t.surface_0).flex().items_center().justify_center().child(icon("plus", 20., t.good())))
+                .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Join, window, cx))),
+        )
+    }
+
+    fn bar_item(&self, id: impl Into<gpui::ElementId>, picked: bool, group: SharedString, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let t = theme(cx);
+        div()
+            .id(id)
+            .group(group)
+            .relative()
+            .flex_none()
+            .size(px(48.))
+            .cursor_pointer()
+            .when(picked, |d| d.child(div().absolute().left(px(-12.)).top(px(8.)).w(px(4.)).h(px(32.)).rounded_r(px(4.)).bg(t.text_primary)))
+    }
+
+    pub fn render_home(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let spaces = registry::all();
+        let listed = registry::listed();
+        div()
+            .id("home")
+            .flex_1()
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .p(px(48.))
+            .gap(px(24.))
+            .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(40.)).line_height(px(44.)).child(format!("Hi, {}", me::display_name())))
+            .child(div().text_color(t.text_secondary).child(if spaces.is_empty() {
+                if listed {
+                    "Make a space for your people, or join one with an invite link."
+                } else {
+                    "Finding your spaces…"
+                }
+            } else {
+                "Pick a space on the left, or start another."
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(16.))
+                    .child(self.home_card("home-make", "plus", "Make a space", "A home for a group: channels, voice, notes.", cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Make, window, cx))))
+                    .child(self.home_card("home-join", "link", "Join a space", "Paste the invite link somebody sent you.", cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Join, window, cx))))
+                    .child(self.home_card("home-settings", "settings", "Settings", "Your name, the look, your servers.", cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx)))),
+            )
+            .child(self.render_home_directs(spaces, cx))
+    }
+
+    fn render_home_directs(&self, spaces: Vec<Arc<Space>>, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let mut rows: Vec<(f64, AnyElement)> = Vec::new();
+        for space in spaces {
+            let room = space.room.id.clone();
+            let (directs, avatars, space_name) = {
+                let chat = space.chat.lock();
+                (chat.directs(), chat.log.avatars(), chat.log.space_name())
+            };
+            for d in directs {
+                let key = d.key.clone();
+                let go_room = room.clone();
+                let row = div()
+                    .id(SharedString::from(format!("home-dm-{room}-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(t.hover()))
+                    .child(avatar(&key, &d.name, avatars.get(&key).map(String::as_str).unwrap_or(""), 32., cx))
+                    .child(div().flex_1().flex().flex_col().child(div().font_weight(FontWeight::SEMIBOLD).child(d.name.clone())).child(div().text_size(px(13.)).text_color(t.text_muted).child(format!("in {space_name}"))))
+                    .when(d.unread > 0, |r| r.child(badge(d.unread, true, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.picked.insert(go_room.clone(), format!("@{key}"));
+                        this.go(Page::Space(go_room.clone()), window, cx);
+                    }));
+                rows.push((d.last, row.into_any_element()));
+            }
+        }
+        rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        div()
+            .w(px(560.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .when(!rows.is_empty(), |d| d.child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).pb(px(4.)).child("DIRECT MESSAGES")))
+            .children(rows.into_iter().take(30).map(|r| r.1))
+    }
+
+    fn home_card(&self, id: &'static str, icon_name: &str, title: &str, about: &str, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let t = theme(cx);
+        div()
+            .id(id)
+            .w(px(200.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(20.))
+            .rounded(px(16.))
+            .bg(t.surface_1)
+            .border_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .hover(move |s| s.border_color(t.border_strong))
+            .child(div().size(px(40.)).rounded(px(12.)).bg(t.accent_soft).flex().items_center().justify_center().child(icon(icon_name, 20., t.accent_text)))
+            .child(div().font_weight(FontWeight::BOLD).child(title.to_string()))
+            .child(div().text_size(px(13.)).line_height(px(18.)).text_color(t.text_secondary).child(about.to_string()))
+    }
+
+    pub fn render_space(&mut self, space: Arc<Space>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let channel = self.channel_in(&space);
+        self.refresh_messages(&space, &channel);
+        div()
+            .flex()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(self.render_rail(&space, &channel, cx))
+            .child({
+                let stage = self.render_stage(&space, window, cx);
+                div().flex().flex_col().flex_1().min_w_0().h_full().children(stage).child(self.render_chat(&space, &channel, window, cx))
+            })
+            .when(self.show_members && !channel.starts_with('@'), |d| d.child(self.render_members(&space, cx)))
+    }
+
+    fn render_rail(&mut self, space: &Arc<Space>, channel: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let marks = space.note().and_then(|n| n.read).unwrap_or_default();
+        let (name, text, voice, directs, unread, may_make, avatars, me_key, notes, auth) = {
+            let chat = space.chat.lock();
+            let me_key = chat.me.clone();
+            let text: Vec<_> = chat.log.channel_list(false).into_iter().filter(|c| chat.log.may_enter(&me_key, &c.name, false)).collect();
+            let voice: Vec<_> = chat.log.channel_list(true).into_iter().filter(|c| chat.log.may_enter(&me_key, &c.name, true)).collect();
+            (chat.log.space_name(), text, voice, chat.directs(), chat.unread(&marks), chat.can("channels"), chat.log.avatars(), me_key, chat.log.notes(), chat.log.authority())
+        };
+        let name = if name.is_empty() { "Unnamed space".to_string() } else { name };
+        let (status, _) = space.status();
+        let syncing = space.syncing();
+
+        // Who stands in each voice channel, by what their sessions say: key, name, session.
+        let voice_here = nook_media::voice::voice_of(&space.room.id);
+        let my_channel = voice_here.as_ref().and_then(|v| nook_core::space::VoiceLink::channel(&**v));
+        let mut in_voice: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
+        for peer in space.peers() {
+            if peer.key.is_empty() {
+                continue;
+            }
+            if let Some(vc) = space.voice_of(&peer.id) {
+                let list = in_voice.entry(vc).or_default();
+                if !list.iter().any(|(k, _, _)| *k == peer.key) {
+                    list.push((peer.key.clone(), peer.name.clone(), peer.id.clone()));
+                }
+            }
+        }
+        if let Some(mine) = &my_channel {
+            let list = in_voice.entry(mine.clone()).or_default();
+            list.retain(|(k, _, _)| *k != me_key);
+            list.push((me_key.clone(), me::display_name(), space.self_id.clone()));
+        }
+
+        let mut rail = div().id("channels").flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
+        rail = rail.child(self.rail_heading("Text", may_make.then_some(false), cx));
+        for c in text {
+            let picked = c.name == channel;
+            let u = unread.get(&c.name);
+            let news = u.is_some_and(|u| u.count > 0) && !picked;
+            let go = c.name.clone();
+            let fg = if picked { t.on_accent } else if news { t.text_primary } else { t.text_secondary };
+            rail = rail.child(
+                self.rail_row(SharedString::from(format!("ch-{}", c.name)), picked, news, cx)
+                    .child(channel_mark(if c.media_only { "image" } else { "hash" }, &c.emoji, !c.levels.is_empty(), fg, picked, &t))
+                    .child(div().flex_1().min_w_0().truncate().child(if c.label.is_empty() { c.name.clone() } else { c.label.clone() }))
+                    .when(c.nsfw, |d| {
+                        d.child(div().flex_none().px(px(5.)).border_1().border_color(t.warn().opacity(0.45)).rounded(px(4.)).text_color(if picked { t.on_accent } else { t.warn() }).text_size(px(10.)).line_height(px(15.)).font_weight(FontWeight::BOLD).child("NSFW"))
+                    })
+                    .children(u.filter(|u| u.mentions > 0).map(|u| pill(u.mentions.to_string(), true, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_channel(go.clone(), window, cx))),
+            );
+        }
+        if !voice.is_empty() || may_make {
+            rail = rail.child(self.rail_heading("Voice", may_make.then_some(true), cx));
+        }
+        for c in voice {
+            let people = in_voice.remove(&c.name).unwrap_or_default();
+            let here = my_channel.as_deref() == Some(c.name.as_str());
+            let join_space = space.clone();
+            let join_channel = c.name.clone();
+            rail = rail.child(
+                self.rail_row(SharedString::from(format!("vc-{}", c.name)), false, false, cx)
+                    .when(here, |d| d.bg(t.accent_soft).text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD))
+                    .child(channel_mark("volume", &c.emoji, !c.levels.is_empty(), if here { t.text_primary } else { t.text_secondary }, false, &t))
+                    .child(div().flex_1().min_w_0().truncate().child(if c.label.is_empty() { c.name.clone() } else { c.label.clone() }))
+                    .when(c.no_talking, |d| d.child(icon("mic-off", 13., t.text_muted)))
+                    .when(!people.is_empty(), |d| d.child(pill(people.len().to_string(), false, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.join_voice(join_space.clone(), join_channel.clone(), cx))),
+            );
+            for (i, (key, said_name, session)) in people.iter().enumerate() {
+                let mine = *key == me_key;
+                let shown = if said_name.is_empty() { space.chat.lock().log.names().get(key).cloned().unwrap_or_else(|| "Someone".into()) } else { said_name.clone() };
+                let label = if mine { format!("{shown} (you)") } else { shown.clone() };
+                let level = auth.level_of(key);
+                let colour = t.level_colour(&level.colour).unwrap_or(t.text_secondary);
+                let said = space.said_by(key).unwrap_or_default();
+                let deaf = said.get("deafened").and_then(|v| v.as_bool()).unwrap_or(false);
+                let muted = deaf || said.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
+                let (deaf, muted) = if mine && here { voice_here.as_ref().map(|v| (v.deafened(), v.muted() || v.deafened())).unwrap_or((deaf, muted)) } else { (deaf, muted) };
+                let music = said.get("listening").is_some_and(|v| v.is_object());
+                let game = said.get("playing").and_then(|v| v.as_str()).is_some_and(|p| !p.is_empty());
+                let talking = !muted && voice_here.as_ref().is_some_and(|v| v.talking(session));
+                let face = avatar(key, &shown, avatars.get(key).map(String::as_str).unwrap_or(""), 20., cx);
+                rail = rail.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_h(px(30.))
+                        .pl(px(28.))
+                        .pr(px(8.))
+                        .py(px(4.))
+                        .when(i == 0, |d| d.mt(px(4.)))
+                        .rounded(px(10.))
+                        .text_size(px(13.5))
+                        .text_color(t.text_secondary)
+                        .hover(move |s| s.bg(t.hover()))
+                        .child(div().flex_none().size(px(24.)).rounded_full().flex().items_center().justify_center().border_2().border_color(if talking { t.good() } else { gpui::transparent_black() }).child(face))
+                        .child(div().flex_1().min_w_0().truncate().text_color(colour).child(label))
+                        .when(game, |d| d.child(icon("game", 14., t.text_muted)))
+                        .when(music, |d| d.child(icon("music", 13., t.text_muted)))
+                        .when(muted, |d| d.child(icon("mic-off", 14., t.danger)))
+                        .when(deaf, |d| d.child(icon("headphones-off", 14., t.danger))),
+                );
+            }
+        }
+        let screens = voice_here.as_ref().map(|v| v.screens.clone());
+        let sharing = screens.as_ref().is_some_and(|s| s.sharing());
+        let share_space = space.clone();
+        rail = rail.child(self.rail_heading("Screen", None, cx)).child(
+            self.rail_row("share-screen".into(), false, false, cx)
+                .when(sharing, |d| d.text_color(t.danger))
+                .child(icon(if sharing { "stop" } else { "monitor" }, 16., if sharing { t.danger } else { t.text_secondary.opacity(0.75) }))
+                .child(div().flex_1().truncate().child(if sharing { "Stop sharing" } else { "Share your screen" }))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_share(share_space.clone(), cx))),
+        );
+        if let Some(screens) = &screens {
+            let peers = space.peers();
+            for (session, where_) in screens.sharers() {
+                let peer = peers.iter().find(|p| p.id == session);
+                let key = peer.map(|p| p.key.clone()).unwrap_or_default();
+                let shown = peer.map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Someone".into());
+                let on = screens.is_watching(&session);
+                let watch = screens.clone();
+                let who = session.clone();
+                rail = rail.child(
+                    self.rail_row(SharedString::from(format!("share-{session}")), false, false, cx)
+                        .when(on, |d| d.bg(t.accent_soft).text_color(t.text_primary))
+                        .child(avatar(&key, &shown, avatars.get(&key).map(String::as_str).unwrap_or(""), 20., cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .line_height(px(17.))
+                                .child(div().truncate().child(shown.clone()))
+                                .when(!where_.is_empty(), |d| d.child(div().truncate().text_size(px(11.5)).text_color(t.text_muted).child(format!("in {where_}")))),
+                        )
+                        .child(div().flex_none().px(px(6.)).rounded(px(4.)).bg(t.danger).text_color(gpui::white()).text_size(px(10.)).line_height(px(16.)).font_weight(FontWeight::BOLD).child("LIVE"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if watch.is_watching(&who) {
+                                watch.stop_watching(&who);
+                            } else {
+                                watch.watch(&who);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        rail = rail.child(self.rail_heading("Notes", Some(false).filter(|_| false), cx));
+        for note in notes.iter() {
+            let title = if note.title.is_empty() { "Untitled".to_string() } else { note.title.clone() };
+            rail = rail.child(
+                self.rail_row(SharedString::from(format!("note-{}", note.id)), false, false, cx)
+                    .child(icon("file", 16., t.text_secondary.opacity(0.75)))
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .on_click(cx.listener(|this, _, _, cx| this.say("Notes are coming to the desktop app soon.", cx))),
+            );
+        }
+        if !directs.is_empty() {
+            rail = rail.child(self.rail_heading("Direct messages", None, cx));
+            for d in directs {
+                let id = format!("@{}", d.key);
+                let picked = id == channel;
+                rail = rail.child(
+                    self.rail_row(SharedString::from(format!("dm-{}", d.key)), picked, d.unread > 0, cx)
+                        .child(avatar(&d.key, &d.name, avatars.get(&d.key).map(String::as_str).unwrap_or(""), 20., cx))
+                        .child(div().flex_1().min_w_0().truncate().child(d.name.clone()))
+                        .when(d.unread > 0, |r| r.child(pill(d.unread.to_string(), true, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.pick_channel(id.clone(), window, cx))),
+                );
+            }
+        }
+
+        let me_name = me::display_name();
+        let my_picture = my_avatar(&avatars, &me_key);
+        let mine = space.said_by(&me_key).unwrap_or_default();
+        let my_status = mine.get("statusText").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let my_look = presence_look(&mine, true);
+        let panel_bg = t.surface_1;
+        div()
+            .relative()
+            .w(px(284.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(t.pane())
+            .child(
+                div().flex_none().min_h(px(56.)).flex().items_center().pl(px(16.)).pr(px(14.)).child(
+                    div()
+                        .id("space-title")
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .min_h(px(40.))
+                        .mx(px(-8.))
+                        .px(px(8.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(t.hover()))
+                        .child(div().flex_1().min_w_0().truncate().font_family(DISPLAY).font_weight(FontWeight::EXTRA_BOLD).text_size(px(19.)).child(name))
+                        .child(icon("chevron-down", 16., t.text_muted))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.space_menu = !this.space_menu;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(syncing || status != nook_core::connection::Status::Open, |d| {
+                d.child(div().px(px(16.)).pb(px(4.)).text_size(px(12.)).text_color(t.warn()).child(if syncing { "Catching up…".to_string() } else { format!("{status:?}…") }))
+            })
+            .child(rail)
+            .children(self.render_voice_panel(cx))
+            .child(
+                div()
+                    .m(px(8.))
+                    .min_h(px(52.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .py(px(8.))
+                    .rounded(px(16.))
+                    .bg(panel_bg)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .relative()
+                                    .mr(px(10.))
+                                    .child(avatar(&me_key, &me_name, &my_picture, 32., cx))
+                                    .child(div().absolute().right(px(-5.)).bottom(px(-5.)).child(presence_dot(my_look, 12., panel_bg, cx))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .line_height(px(18.))
+                                    .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(me_name))
+                                    .when(!my_status.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(my_status))),
+                            ),
+                    )
+                    .child(icon_button("settings", "cog", 19., cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx)))),
+            )
+            .when(self.space_menu, |d| d.child(self.render_space_menu(may_make, cx)))
+    }
+
+    /// While in voice: where, how the calls are going, and the buttons for it.
+    fn render_voice_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = theme(cx);
+        let (room, channel) = nook_media::voice::in_voice()?;
+        let voice = nook_media::voice::voice_of(&room)?;
+        let space = registry::get(&room)?;
+        let space_name = { let name = space.chat.lock().log.space_name(); if name.is_empty() { "Unnamed space".to_string() } else { name } };
+        let others = nook_core::space::VoiceLink::members_of(&*voice, &channel).into_iter().filter(|id| *id != space.self_id).count();
+        let connected = voice.connected();
+        let (state, colour) = if others > 0 && connected == 0 { ("Connecting…", t.warn()) } else { ("Connected", t.good()) };
+        let muted = voice.muted();
+        let deaf = voice.deafened();
+        let tool = |id: &'static str, icon_name: &'static str, framed: bool, lit: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(40.))
+                .rounded(px(10.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .when(framed, |d| d.border_1().border_color(t.border))
+                .when(lit, |d| d.bg(t.danger.opacity(0.16)))
+                .hover(move |s| s.bg(t.hover()))
+                .child(icon(icon_name, 18., if lit { t.danger } else { t.text_secondary }))
+        };
+        Some(
+            div()
+                .mx(px(8.))
+                .mt(px(8.))
+                .p(px(10.))
+                .rounded(px(16.))
+                .bg(t.surface_1)
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(icon("signal", 18., colour))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .line_height(px(18.))
+                                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(colour).child(state))
+                                .child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(format!("{channel} / {space_name}"))),
+                        )
+                        .child(
+                            div()
+                                .id("hang-up")
+                                .size(px(40.))
+                                .rounded(px(10.))
+                                .bg(t.danger)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.85))
+                                .child(icon("phone-off", 20., t.surface_0))
+                                .on_click(cx.listener(|this, _, _, cx| this.leave_voice(cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(tool("v-mute", if muted { "mic-off" } else { "mic" }, true, muted).on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))))
+                        .child(tool("v-deaf", if deaf { "headphones-off" } else { "headphones" }, true, deaf).on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))))
+                        .child(tool("v-camera", "camera-off", false, false).on_click(cx.listener(|this, _, _, cx| this.say("Your camera is coming to the desktop app soon.", cx))))
+                        .child(tool("v-music", "music", false, false).on_click(cx.listener(|this, _, _, cx| this.say("The soundboard is coming to the desktop app soon.", cx))))
+                        .child({
+                            let sharing = voice.screens.sharing();
+                            let share_space = space.clone();
+                            tool("v-screen", if sharing { "stop" } else { "monitor" }, false, sharing).on_click(cx.listener(move |this, _, _, cx| this.toggle_share(share_space.clone(), cx)))
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_space_menu(&mut self, _may_make: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let item = |id: &'static str, icon_name: &'static str, label: &'static str, danger: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(36.))
+                .px(px(10.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .text_size(px(14.))
+                .text_color(if danger { t.danger } else { t.text_primary })
+                .hover(move |s| s.bg(t.hover()))
+                .child(icon(icon_name, 16., if danger { t.danger } else { t.text_secondary }))
+                .child(label)
+        };
+        div()
+            .id("space-menu")
+            .absolute()
+            .top(px(52.))
+            .left(px(8.))
+            .right(px(8.))
+            .p(px(6.))
+            .rounded(px(14.))
+            .bg(t.surface_1)
+            .border_1()
+            .border_color(t.border)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.space_menu = false;
+                cx.notify();
+            }))
+            .child(item("menu-invite", "user-plus", "Invite people", false).on_click(cx.listener(|this, _, window, cx| {
+                this.space_menu = false;
+                this.open_dialog(Dialog::Invite, window, cx);
+            })))
+            .child(item("menu-text", "hash", "Make a text channel", false).on_click(cx.listener(|this, _, window, cx| {
+                this.space_menu = false;
+                this.open_dialog(Dialog::NewChannel { voice: false }, window, cx);
+            })))
+            .child(item("menu-settings", "cog", "Settings", false).on_click(cx.listener(|this, _, window, cx| {
+                this.space_menu = false;
+                this.open_dialog(Dialog::Settings, window, cx);
+            })))
+            .child(item("menu-leave", "leave", "Leave", true).on_click(cx.listener(|this, _, window, cx| {
+                this.space_menu = false;
+                this.open_dialog(Dialog::LeaveSpace, window, cx);
+            })))
+    }
+
+    fn rail_heading(&self, text: &str, add: Option<bool>, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(4.))
+            .pt(px(20.))
+            .pb(px(4.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .min_h(px(40.))
+            .child(div().font_family(DISPLAY).text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(t.text_secondary).child(text.to_string()))
+            .children(add.map(|voice| {
+                div()
+                    .id(SharedString::from(format!("add-{voice}")))
+                    .size(px(28.))
+                    .my(px(-6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .hover(move |s| s.bg(t.hover()))
+                    .child(icon("plus", 18., t.text_secondary))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_dialog(Dialog::NewChannel { voice }, window, cx)))
+            }))
+    }
+
+    fn rail_row(&self, id: SharedString, picked: bool, news: bool, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let t = theme(cx);
+        div()
+            .id(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(7.))
+            .min_h(px(38.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(10.))
+            .cursor_pointer()
+            .text_size(px(15.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(t.text_secondary)
+            .when(picked, |d| d.bg(t.accent).text_color(t.on_accent).font_weight(FontWeight::BOLD))
+            .when(news && !picked, |d| d.text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD).child(div().absolute().left(px(-8.)).top(px(15.)).w(px(4.)).h(px(8.)).rounded_r(px(4.)).bg(t.text_primary)))
+            .when(!picked, |d| d.hover(move |s| s.bg(t.hover())))
+    }
+
+    fn render_members(&mut self, space: &Arc<Space>, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let mut online = space.online();
+        let me_key = space.chat.lock().me.clone();
+        online.insert(me_key.clone());
+        let (members, names, avatars, roles, auth, bots) = {
+            let chat = space.chat.lock();
+            (chat.members(), chat.log.names(), chat.log.avatars(), (), chat.log.authority(), chat.log.bots())
+        };
+        let founder = space.chat.lock().founder().to_string();
+        let name_of = |k: &str| names.get(k).cloned().unwrap_or_else(|| format!("Someone {}", &k[..6.min(k.len())]));
+        // As the web client groups them: each level online, highest first, then Online, Offline, Bots.
+        let mut groups: Vec<(String, f64, Vec<String>)> = Vec::new();
+        for key in members.iter() {
+            let mine = *key == me_key;
+            if auth.is_kicked(key) && !mine {
+                continue;
+            }
+            let here = online.contains(key);
+            let level = auth.level_of(key);
+            let plain = level.id == nook_core::log::MEMBER;
+            let bot = bots.contains_key(key.as_str()) && !mine;
+            let (id, rank) = if bot {
+                (":bots".to_string(), -3.0)
+            } else if !here {
+                (":offline".into(), -2.0)
+            } else if plain {
+                (":online".into(), -1.0)
+            } else {
+                (level.id.clone(), level.rank)
+            };
+            match groups.iter_mut().find(|g| g.0 == id) {
+                Some(g) => g.2.push(key.clone()),
+                None => groups.push((id, rank, vec![key.clone()])),
+            }
+        }
+        let title_of = |id: &str| -> String {
+            match id {
+                ":bots" => "Bots".into(),
+                ":offline" => "Offline".into(),
+                ":online" => "Online".into(),
+                other => auth.level(other).map(|l| l.name.clone()).unwrap_or_default(),
+            }
+        };
+        groups.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| title_of(&a.0).cmp(&title_of(&b.0))));
+        let mut list = div().id("members").flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
+        for (id, _, mut keys) in groups {
+            keys.sort_by(|a, b| (*b == me_key).cmp(&(*a == me_key)).then_with(|| auth.level_of(b).rank.partial_cmp(&auth.level_of(a).rank).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| name_of(a).to_lowercase().cmp(&name_of(b).to_lowercase())));
+            list = list.child(
+                div().pt(px(20.)).pb(px(4.)).pl(px(8.)).min_h(px(40.)).font_family(DISPLAY).text_size(px(13.)).font_weight(FontWeight::BOLD).text_color(t.text_secondary).child(format!("{} · {}", title_of(&id), keys.len())),
+            );
+            for key in keys {
+                let mine = key == me_key;
+                let here = online.contains(&key);
+                let bot = bots.contains_key(key.as_str()) && !mine;
+                let name = name_of(&key);
+                let label = if mine { format!("{name} (you)") } else { name.clone() };
+                let level = auth.level_of(&key);
+                let colour = t.level_colour(&level.colour).unwrap_or_else(|| t.name_colour(&key));
+                let said = if here { space.said_by(&key).unwrap_or_default() } else { Default::default() };
+                let doing = person_doing(&said, &t);
+                let look = presence_look(&said, here);
+                let who = key.clone();
+                let pane = t.pane();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("m-{key}")))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(10.))
+                        .min_h(px(44.))
+                        .pl(px(8.))
+                        .pr(px(6.))
+                        .py(px(5.))
+                        .rounded(px(10.))
+                        .text_size(px(14.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(t.hover()))
+                        .when(!here && !bot, |d| d.opacity(0.45))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .child(avatar(&key, &name, avatars.get(key.as_str()).map(String::as_str).unwrap_or(""), 32., cx))
+                                .when(bot, |d| d.child(div().absolute().right(px(-5.)).bottom(px(-5.)).size(px(21.)).rounded(px(11.)).bg(pane).flex().items_center().justify_center().child(div().size(px(17.)).rounded(px(9.)).bg(t.brand).flex().items_center().justify_center().child(icon("bot", 11., t.on_brand)))))
+                                .when(here && !bot, |d| d.child(div().absolute().right(px(-5.)).bottom(px(-5.)).child(presence_dot(look, 12., pane, cx)))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .line_height(px(18.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .min_w_0()
+                                        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour).child(label))
+                                        .when(key == founder, |d| d.child(icon("crown", 12., t.warn()))),
+                                )
+                                .children(doing),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_dialog(Dialog::Profile(who.clone()), window, cx))),
+                );
+            }
+        }
+        div().w(px(248.)).h_full().flex_none().flex().flex_col().bg(t.pane()).child(list)
+    }
+
+    /// The window's own title bar, as the desktop app draws it: Nook's mark, the title in the
+    /// middle with the space's face before it, and square window buttons at the right.
+    pub fn render_title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let (face, words): (Option<AnyElement>, String) = match self.space() {
+            _ if self.welcomed && self.settings_open() => (None, "Settings".into()),
+            Some(space) if self.welcomed => {
+                let channel = self.channel_in(&space);
+                let (name, picture, words) = {
+                    let chat = space.chat.lock();
+                    let words = match channel.strip_prefix('@') {
+                        Some(key) => chat.log.names().get(key).cloned().unwrap_or_else(|| key.chars().take(8).collect()),
+                        None => format!("#{channel}"),
+                    };
+                    (chat.log.space_name(), chat.log.space_picture(), words)
+                };
+                let (_, mentions, _) = space.unread(|_| false);
+                let words = if mentions > 0 { format!("({mentions}) {words}") } else { words };
+                (Some(crate::widgets::space_face(&space.room.id, &name, &picture, 18., cx)), words)
+            }
+            _ if self.welcomed => (None, "Home".into()),
+            _ => (None, String::new()),
+        };
+        let maximized = window.is_maximized();
+        // The glyph lights with the button it is in.
+        let glyph_button = |id: &'static str, glyph: &'static str, area: gpui::WindowControlArea, close: bool| {
+            let group = SharedString::from(format!("winctl-{id}"));
+            let normal = t.text_secondary;
+            let lit: gpui::Hsla = if close { gpui::white() } else { t.text_primary };
+            let hover_bg: gpui::Hsla = if close { gpui::rgb(0xe81123).into() } else { t.text_primary.opacity(0.06) };
+            div()
+                .id(id)
+                .group(group.clone())
+                .w(px(46.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |s| s.bg(hover_bg))
+                .child(gpui::svg().path(SharedString::from(format!("icons/{glyph}.svg"))).size(px(10.)).text_color(normal).group_hover(group, move |s| s.text_color(lit)))
+        };
+        div()
+            .id("title-bar")
+            .relative()
+            .flex_none()
+            .h(px(32.))
+            .w_full()
+            .flex()
+            .items_center()
+            .bg(t.surface_0)
+            .text_color(t.text_muted)
+            .text_size(px(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().id("title-drag").absolute().inset_0().window_control_area(gpui::WindowControlArea::Drag))
+            .child(div().flex_1().min_w_0().flex().items_center().pl(px(12.)).child(app_mark(16.)))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().max_w(px(600.)).flex().items_center().gap(px(6.)).children(face).child(div().min_w_0().truncate().child(words))),
+            )
+            .children(match crate::update::state() {
+                crate::update::State::Idle => None,
+                state => {
+                    let (label, ready) = match &state {
+                        crate::update::State::Ready(v) => (format!("Nook {v} is ready · Restart"), true),
+                        crate::update::State::Manual(v) => (format!("Nook {v} is out · Get it"), false),
+                        crate::update::State::Idle => unreachable!(),
+                    };
+                    Some(
+                        div()
+                            .id("update-pill")
+                            .relative()
+                            .mr(px(8.))
+                            .px(px(10.))
+                            .py(px(3.))
+                            .rounded_full()
+                            .bg(t.accent)
+                            .text_color(t.on_accent)
+                            .cursor_pointer()
+                            .child(label)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                if ready {
+                                    crate::update::restart(cx);
+                                } else {
+                                    cx.open_url(crate::update::RELEASES);
+                                }
+                            })),
+                    )
+                }
+            })
+            .child(
+                div()
+                    .relative()
+                    .h_full()
+                    .flex()
+                    .child(glyph_button("win-min", "win-min", gpui::WindowControlArea::Min, false))
+                    .child(glyph_button("win-max", if maximized { "win-restore" } else { "win-max" }, gpui::WindowControlArea::Max, false))
+                    .child(glyph_button("win-close", "win-close", gpui::WindowControlArea::Close, true)),
+            )
+            .into_any_element()
+    }
+
+    pub fn render_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let a_focused = self.field_a.read(cx).focus_handle_ref().is_focused(window);
+        let b_focused = self.field_b.read(cx).focus_handle_ref().is_focused(window);
+        let (title, about, go): (String, String, Option<&str>) = match &dialog {
+            Dialog::Join => ("Join a space".into(), "Paste the invite link somebody sent you.".into(), Some("Join")),
+            Dialog::Password { .. } => ("This space is locked".into(), "It needs its password as well as its link.".into(), Some("Open")),
+            Dialog::Make => ("Make a space".into(), "Give it a name. You can change it later.".into(), Some("Make it")),
+            Dialog::Settings => ("Settings".into(), String::new(), Some("Save")),
+            Dialog::NewChannel { voice } => (if *voice { "New voice channel".into() } else { "New channel".into() }, String::new(), Some("Make it")),
+            Dialog::Topic => ("Channel topic".into(), "A line about what goes here.".into(), Some("Save")),
+            Dialog::Invite => ("Invite people".into(), "Anyone with this link can join. Send it somewhere private.".into(), None),
+            Dialog::LeaveSpace => ("Leave this space?".into(), "It goes from your list on every device. You can come back with its link.".into(), Some("Leave")),
+            Dialog::Profile(_) => (String::new(), String::new(), None),
+        };
+        let mut card = div()
+            .id("dialog")
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .p(px(24.))
+            .rounded(px(20.))
+            .bg(t.surface_1)
+            .border_1()
+            .border_color(t.border)
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation());
+        if !title.is_empty() {
+            card = card.child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(22.)).line_height(px(28.)).child(title));
+        }
+        if !about.is_empty() {
+            card = card.child(div().text_color(t.text_secondary).text_size(px(14.)).child(about));
+        }
+        match &dialog {
+            Dialog::Join | Dialog::Password { .. } | Dialog::Make | Dialog::NewChannel { .. } | Dialog::Topic => {
+                card = card.child(field_frame(a_focused, cx).child(self.field_a.clone()));
+            }
+            Dialog::Settings => {
+                let mode = theme::mode(cx);
+                let me_key = me::identity().pubkey.clone();
+                let picture = nook_core::store::store().get("nook.avatar.v1").unwrap_or_else(|| {
+                    registry::all().iter().map(|s| { let chat = s.chat.lock(); chat.avatar_of(&chat.me) }).find(|p| !p.is_empty()).unwrap_or_default()
+                });
+                let cover = nook_core::store::store().get("nook.cover.v1").unwrap_or_else(|| {
+                    registry::all().iter().map(|s| { let chat = s.chat.lock(); chat.cover_of(&chat.me) }).find(|p| !p.is_empty()).unwrap_or_default()
+                });
+                let has_picture = !picture.is_empty();
+                let has_cover = !cover.is_empty();
+                let strip = match crate::widgets::picture(&cover) {
+                    Some(image) => gpui::img(image).w_full().h(px(92.)).rounded(px(12.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                    None => div()
+                        .w_full()
+                        .h(px(92.))
+                        .rounded(px(12.))
+                        .bg(t.surface_2)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .text_color(t.text_secondary)
+                        .child(icon("image", 16., t.text_secondary))
+                        .child("Add a cover image")
+                        .into_any_element(),
+                };
+                card = card
+                    .child(label("Name, picture and cover", cx))
+                    .child(div().id("pick-cover").cursor_pointer().child(strip).on_click(cx.listener(|this, _, _, cx| this.choose_picture(true, cx))))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(div().id("pick-face").cursor_pointer().child(avatar(&me_key, &me::display_name(), &picture, 56., cx)).on_click(cx.listener(|this, _, _, cx| this.choose_picture(false, cx))))
+                            .child(button("change-face", "Change picture", Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| this.choose_picture(false, cx))))
+                            .when(has_picture, |row| {
+                                row.child(button("remove-face", "Remove", Kind::Ghost, cx).on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_picture(false, None);
+                                    cx.notify();
+                                })))
+                            })
+                            .when(has_cover, |row| {
+                                row.child(button("remove-cover", "Remove cover", Kind::Ghost, cx).on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_picture(true, None);
+                                    cx.notify();
+                                })))
+                            }),
+                    )
+                    .child(label("Your name", cx))
+                    .child(field_frame(a_focused, cx).child(self.field_a.clone()))
+                    .child(label("Server for new spaces", cx))
+                    .child(field_frame(b_focused, cx).child(self.field_b.clone()))
+                    .child(label("Look", cx))
+                    .child(div().flex().gap(px(8.)).children([("System", Mode::System), ("Light", Mode::Light), ("Dark", Mode::Dark)].into_iter().map(|(name, m)| {
+                        button(SharedString::from(format!("mode-{name}")), name, if m == mode { Kind::Accent } else { Kind::Secondary }, cx).on_click(cx.listener(move |_, _, window, cx| theme::set_mode(m, window, cx)))
+                    })));
+            }
+            Dialog::Invite => {
+                if let Some(space) = self.space() {
+                    let pass = space.note().and_then(|n| n.pass).unwrap_or_default();
+                    let link = room_link(&space.secret, space.locked, &space.server, &pass);
+                    let copy = link.clone();
+                    card = card
+                        .child(div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(t.surface_2).text_size(px(13.)).font_family(theme::MONO).child(link))
+                        .when(space.locked, |c| c.child(div().text_size(px(13.)).text_color(t.text_muted).child("They'll need the password too: send it another way.")))
+                        .child(button("copy-link", "Copy link", Kind::Accent, cx).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            this.say("Link copied.", cx);
+                        })));
+                }
+            }
+            Dialog::Profile(key) => {
+                if let Some(space) = self.space() {
+                    let (name, picture, role, me_key) = {
+                        let chat = space.chat.lock();
+                        (chat.log.names().get(key).cloned().unwrap_or_default(), chat.log.avatars().get(key).cloned().unwrap_or_default(), chat.log.role_of(key), chat.me.clone())
+                    };
+                    let who = key.clone();
+                    card = card
+                        .child(div().flex().items_center().gap(px(16.)).child(avatar(key, &name, &picture, 72., cx)).child(
+                            div().flex().flex_col().child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(22.)).child(name.clone())).child(div().text_size(px(13.)).text_color(t.text_muted).child(if role.is_empty() { "Member".to_string() } else { role })),
+                        ))
+                        .when(*key != me_key, |c| {
+                            c.child(button("dm", "Message", Kind::Accent, cx).on_click(cx.listener(move |this, _, window, cx| {
+                                this.dialog = None;
+                                this.pick_channel(format!("@{who}"), window, cx);
+                            })))
+                        });
+                }
+            }
+            Dialog::LeaveSpace => {}
+        }
+        card = card.children(self.error.clone().map(|e| div().text_size(px(14.)).text_color(t.danger).child(e)));
+        let danger = matches!(dialog, Dialog::LeaveSpace);
+        card = card.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(button("cancel", if go.is_some() { "Cancel" } else { "Close" }, Kind::Ghost, cx).on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))))
+                .children(go.map(|go| button("go", go, if danger { Kind::Danger } else { Kind::Primary }, cx).on_click(cx.listener(|this, _, window, cx| this.submit_dialog(window, cx))))),
+        );
+        div()
+            .id("scrim")
+            .absolute()
+            .inset_0()
+            .bg(t.scrim)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)))
+            .child(card)
+            .into_any_element()
+    }
+}
+
+/// Nook's own mark, as the app icon draws it: the ghost on a dark rounded square.
+fn app_mark(size: f32) -> impl IntoElement {
+    let inner = size * 0.72;
+    let layer = |name: &str, colour: gpui::Hsla| gpui::svg().path(SharedString::from(format!("icons/{name}.svg"))).absolute().top_0().left_0().size(px(inner)).text_color(colour);
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(px(size / 4.))
+        .bg(gpui::rgb(0x151518))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .relative()
+                .size(px(inner))
+                .child(layer("ghost-body", gpui::rgb(0xFBF7EF).into()))
+                .child(layer("ghost-eyes", gpui::rgb(0x151518).into()))
+                .child(layer("ghost-cheeks", gpui::rgb(0xFF8A5B).into())),
+        )
+}
+
+/// A channel's mark: its emoji, or an icon, with a small lock when it is kept to some levels.
+fn channel_mark(icon_name: &str, emoji: &str, kept: bool, colour: gpui::Hsla, picked: bool, t: &crate::theme::Theme) -> AnyElement {
+    let mark = if emoji.is_empty() {
+        div().flex_none().child(icon(icon_name, 16., if picked { colour } else { colour.opacity(0.75) })).into_any_element()
+    } else {
+        div().flex_none().w(px(16.)).text_size(px(14.)).line_height(px(16.)).flex().justify_center().child(emoji.to_string()).into_any_element()
+    };
+    if !kept {
+        return mark;
+    }
+    div()
+        .relative()
+        .flex_none()
+        .child(mark)
+        .child(div().absolute().right(px(-4.)).bottom(px(-3.)).p(px(1.)).rounded(px(6.)).bg(t.surface_0).child(icon("lock", 9., t.text_secondary)))
+        .into_any_element()
+}
+
+/// The dot a person's presence shows: good, warn, bad, or idle for a ring.
+pub fn presence_look(said: &serde_json::Map<String, serde_json::Value>, here: bool) -> &'static str {
+    if !here {
+        return "idle";
+    }
+    match said.get("status").and_then(|v| v.as_str()).unwrap_or("online") {
+        "dnd" => "bad",
+        "invisible" => "idle",
+        "idle" => "warn",
+        _ if said.get("away").and_then(|v| v.as_bool()).unwrap_or(false) => "warn",
+        _ => "good",
+    }
+}
+
+/// What a person is up to, under their name: sharing, their status, a game, a song, or voice.
+fn person_doing(said: &serde_json::Map<String, serde_json::Value>, t: &crate::theme::Theme) -> Option<AnyElement> {
+    let line = |icon_name: Option<&str>, text: String, colour: gpui::Hsla| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .min_w_0()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colour)
+            .children(icon_name.map(|n| icon(n, 12., colour)))
+            .child(div().min_w_0().truncate().child(text))
+            .into_any_element()
+    };
+    if said.get("sharing").is_some_and(|v| v.as_bool() == Some(true) || v.is_string()) {
+        return Some(line(None, "Sharing their screen".into(), t.danger));
+    }
+    if let Some(text) = said.get("statusText").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        return Some(line(None, text.trim().to_string(), t.text_secondary));
+    }
+    if let Some(game) = said.get("playing").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        return Some(line(Some("game"), format!("Playing {game}"), t.text_secondary));
+    }
+    if let Some(song) = said.get("listening").and_then(|v| v.as_object()) {
+        let title = song.get("t").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if !title.is_empty() {
+            return Some(line(Some("music"), title.to_string(), t.text_secondary));
+        }
+    }
+    let voice = said.get("voice").and_then(|v| v.as_str()).map(nook_core::clean::clean_channel).filter(|s| !s.is_empty())?;
+    Some(line(Some("volume-low"), if voice.starts_with("call:") { "In a call".into() } else { format!("In {voice}") }, t.text_muted))
+}
+
+/// Your own picture: what the space knows, or what this device keeps.
+fn my_avatar(avatars: &std::collections::HashMap<String, String>, me: &str) -> String {
+    // As the web app: the picture you chose here first, then the one a space has for you.
+    nook_core::store::store().get("nook.avatar.v1").unwrap_or_else(|| avatars.get(me).cloned().unwrap_or_default())
+}

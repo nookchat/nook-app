@@ -1,7 +1,11 @@
 # Builds the desktop app on macOS, Windows and Linux, each on its own system,
-# and publishes a GitHub release that the desktop apps update from.
+# and the native Windows app (native/), and publishes a GitHub release that the
+# desktop apps update from. The native app comes as Nook-Native-Setup.exe and as
+# Nook-Native-x64.exe, the exe it updates itself from: names without the version,
+# so releases/latest/download/Nook-Native-Setup.exe always links the newest.
 #
-# To release: raise "version" in package.json and desktop/package.json, commit,
+# To release: raise "version" in package.json, desktop/package.json and
+# native/Cargo.toml, commit,
 # then push a tag of that version, such as v0.3.2. The builds go to a draft
 # release, with SHA256SUMS.txt, and the release is published once all are there.
 #
@@ -104,8 +108,52 @@ jobs:
             desktop/release/latest*.yml
           if-no-files-found: error
 
+  native:
+    needs: prepare
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The native version is the release's
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::native/Cargo.toml says $version, but the release is $TAG."
+            exit 1
+          fi
+          echo "NOOK_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: cargo build --release --locked -p nook-desktop
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc installer\nook-native.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Name the files
+        run: |
+          mkdir -p out
+          cp target/release/nook.exe out/Nook-Native-x64.exe
+          cp target/installer/Nook-Native-Setup.exe out/Nook-Native-Setup.exe
+          ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nook-native
+          path: native/out/Nook-Native-*
+          if-no-files-found: error
+
   publish:
-    needs: [prepare, build]
+    needs: [prepare, build, native]
     if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     # The one job that writes the release. It runs no build tools: only the builds, as made.

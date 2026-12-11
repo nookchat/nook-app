@@ -36,6 +36,20 @@ jobs:
       - name: The server parses
         run: for f in server/server.mjs server/src/*.mjs; do node --check "$f"; done
 
+  native:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo check --locked --workspace
+      - run: cargo test --locked -p nook-desktop -p nook-core --lib --bins
+
   test:
     if: false
     runs-on: ubuntu-latest

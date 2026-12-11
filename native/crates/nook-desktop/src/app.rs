@@ -1,0 +1,916 @@
+//! The window's root: which space and channel are shown, the dialogs, and the bridge that brings
+//! what the core hears onto the drawing thread.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, FontWeight, ListAlignment, ListState, SharedString, Subscription, Task, Window};
+use nook_core::book::{add_server, default_server, known_servers, new_space_server, set_default_server};
+use nook_core::log::Message;
+use nook_core::me;
+use nook_core::notice::{self, Notice, SpaceNotice};
+use nook_core::registry;
+use nook_core::room::{new_secret, parse_link};
+use nook_core::server::server_url;
+use nook_core::space::{OpenSpace, Space};
+
+use crate::theme::{theme, SANS};
+use crate::widgets::input::{InputEvent, TextInput};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Home,
+    Space(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dialog {
+    Join,
+    /// A link to a locked space: its password.
+    Password { secret: String, server: String },
+    Make,
+    Settings,
+    NewChannel { voice: bool },
+    Topic,
+    Invite,
+    LeaveSpace,
+    Profile(String),
+}
+
+/// What the message list is drawing, so it is only rebuilt when that changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shown {
+    pub room: String,
+    /// A channel's name, or `@` and a person's key for direct messages.
+    pub channel: String,
+    pub count: usize,
+    pub newest: String,
+    pub generation: u64,
+}
+
+pub struct NookApp {
+    pub page: Page,
+    /// The channel picked in each space.
+    pub picked: HashMap<String, String>,
+    pub dialog: Option<Dialog>,
+    pub composer: Entity<TextInput>,
+    pub welcome_name: Entity<TextInput>,
+    pub welcome_server: Entity<TextInput>,
+    pub field_a: Entity<TextInput>,
+    pub field_b: Entity<TextInput>,
+    pub list: ListState,
+    pub shown: Shown,
+    pub messages: Arc<Vec<Arc<Message>>>,
+    pub by_id: HashMap<String, usize>,
+    pub busy: Option<String>,
+    pub error: Option<String>,
+    pub toast: Option<(String, u64)>,
+    pub reply: Option<Arc<Message>>,
+    pub editing: Option<String>,
+    pub open_spoilers: HashSet<(String, usize)>,
+    pub show_members: bool,
+    /// The menu under the space's name is open.
+    pub space_menu: bool,
+    /// The screens on the stage, as gpui holds their pictures.
+    pub stage: crate::stage::Shown,
+    /// The settings page, while it is open.
+    pub settings: crate::settings::SettingsState,
+    pub picker_for: Option<String>,
+    pub welcomed: bool,
+    /// The welcome is on "I have an account".
+    pub has_account: bool,
+    pub link_input: Entity<TextInput>,
+    /// The code this device shows while it waits to be linked.
+    pub waiting: Option<nook_core::link::Waiting>,
+    wait_stop: Arc<std::sync::atomic::AtomicBool>,
+    /// The Electron app has an account on this computer.
+    pub electron_found: bool,
+    pub generation: u64,
+    pub focus: FocusHandle,
+    toast_seq: u64,
+    _tasks: Vec<Task<()>>,
+    _subs: Vec<Subscription>,
+    listener: u64,
+}
+
+impl Drop for NookApp {
+    fn drop(&mut self) {
+        notice::unlisten(self.listener);
+    }
+}
+
+impl NookApp {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| {
+            let mut i = TextInput::new(cx, "Message").multiline();
+            i.max_len = Some(4000);
+            i
+        });
+        let welcome_name = cx.new(|cx| {
+            let mut i = TextInput::new(cx, "Your name");
+            i.max_len = Some(32);
+            i
+        });
+        let welcome_server = cx.new(|cx| TextInput::new(cx, "https://your-server.example"));
+        let field_a = cx.new(|cx| TextInput::new(cx, ""));
+        let link_input = cx.new(|cx| TextInput::new(cx, "Paste the link or code from your other device"));
+        let field_b = cx.new(|cx| TextInput::new(cx, ""));
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| this.on_composer(event, window, cx)));
+        subs.push(cx.subscribe_in(&welcome_name, window, |this, _, event: &InputEvent, window, cx| {
+            if *event == InputEvent::Submit {
+                this.finish_welcome(window, cx)
+            }
+        }));
+        subs.push(cx.subscribe_in(&welcome_server, window, |this, _, event: &InputEvent, window, cx| {
+            if *event == InputEvent::Submit {
+                this.finish_welcome(window, cx)
+            }
+        }));
+        subs.push(cx.subscribe_in(&link_input, window, |this, _, event: &InputEvent, window, cx| {
+            if *event == InputEvent::Submit {
+                this.take_link(window, cx)
+            }
+        }));
+        subs.push(cx.subscribe_in(&field_a, window, |this, _, event: &InputEvent, window, cx| this.on_dialog_field(event, window, cx)));
+        subs.push(cx.subscribe_in(&field_b, window, |this, _, event: &InputEvent, window, cx| this.on_dialog_field(event, window, cx)));
+
+        // The core speaks from its own threads: everything it says comes here through a channel.
+        let (tx, rx) = async_channel::unbounded::<Notice>();
+        let listener = notice::listen(move |n| {
+            if let Notice::Space { what: SpaceNotice::Data { .. }, .. } = n {
+                return;
+            }
+            let _ = tx.try_send(n.clone());
+        });
+        let bridge = cx.spawn(async move |this, cx| {
+            while let Ok(first) = rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() {
+                    batch.push(more);
+                }
+                if this.update(cx, |this, cx| this.on_notices(batch, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        // A picture or a link card came: the rows it changes are measured again.
+        let arrived = crate::media::listen();
+        let media = cx.spawn(async move |this, cx| {
+            while arrived.recv().await.is_ok() {
+                while arrived.try_recv().is_ok() {}
+                if this
+                    .update(cx, |this, cx| {
+                        this.list.remeasure();
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        // Times shown as "5m" move on, and a space that was syncing settles: a quiet redraw.
+        let tick = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(30)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        });
+
+        // Every space gets its voice, and while this device is in voice, who is talking is
+        // looked at often.
+        let voice = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            for space in registry::all() {
+                if space.voice.lock().is_none() {
+                    nook_media::voice::attach(&space);
+                }
+            }
+            if nook_media::voice::in_voice().is_some() && this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        });
+
+        // A new picture of a shared screen: drawn at once, but never more than once a frame.
+        let (pictures_tx, pictures) = async_channel::bounded::<()>(1);
+        nook_media::screen::on_picture(move || {
+            let _ = pictures_tx.try_send(());
+        });
+        let screens = cx.spawn(async move |this, cx| {
+            while pictures.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(15)).await;
+            }
+        });
+
+        let welcomed = me::name_chosen() && !known_servers().is_empty();
+        if welcomed {
+            nook_core::rt::spawn(registry::load());
+        }
+        let focus = cx.focus_handle();
+        let first = if welcomed { composer.clone() } else { welcome_name.clone() };
+        crate::widgets::input::focus(&first, window, cx);
+        Self {
+            page: Page::Home,
+            picked: HashMap::new(),
+            dialog: None,
+            composer,
+            welcome_name,
+            welcome_server,
+            field_a,
+            field_b,
+            list: ListState::new(0, ListAlignment::Bottom, px(800.)),
+            shown: Shown::default(),
+            messages: Arc::new(Vec::new()),
+            by_id: HashMap::new(),
+            busy: None,
+            error: None,
+            toast: None,
+            reply: None,
+            editing: None,
+            open_spoilers: HashSet::new(),
+            show_members: true,
+            space_menu: false,
+            stage: Default::default(),
+            settings: Default::default(),
+            picker_for: None,
+            welcomed,
+            has_account: false,
+            link_input,
+            waiting: None,
+            wait_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            electron_found: !welcomed && nook_core::import::electron_values().is_ok(),
+            generation: 0,
+            focus,
+            toast_seq: 0,
+            _tasks: vec![bridge, tick, media, voice, screens],
+            _subs: subs,
+            listener,
+        }
+    }
+
+    fn on_notices(&mut self, batch: Vec<Notice>, cx: &mut Context<Self>) {
+        for n in &batch {
+            if let Notice::Space { room, what: SpaceNotice::Refused(_) } = n {
+                if self.page == Page::Space(room.clone()) {
+                    self.say("You can't come into that space any more.", cx);
+                }
+            }
+            if *n == Notice::AccountDeleted {
+                self.welcomed = false;
+                self.page = Page::Home;
+            }
+        }
+        self.generation += 1;
+        cx.notify();
+    }
+
+    /// A short note at the foot of the window that goes by itself.
+    pub fn say(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast_seq += 1;
+        let seq = self.toast_seq;
+        self.toast = Some((text.into(), seq));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(3200)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|t| t.1 == seq) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn space(&self) -> Option<Arc<Space>> {
+        match &self.page {
+            Page::Space(room) => registry::get(room),
+            Page::Home => None,
+        }
+    }
+
+    /// Goes into a voice channel: the microphone opens, and a call starts to each person there.
+    pub fn join_voice(&mut self, space: Arc<Space>, channel: String, cx: &mut Context<Self>) {
+        if nook_media::voice::voice_of(&space.room.id).and_then(|v| nook_core::space::VoiceLink::channel(&*v)).as_deref() == Some(channel.as_str()) {
+            return;
+        }
+        let joining = cx.background_executor().spawn(async move { space.join_voice(&channel) });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = joining.await {
+                let _ = this.update(cx, |this, cx| this.say(err, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn leave_voice(&mut self, cx: &mut Context<Self>) {
+        if let Some((room, _)) = nook_media::voice::in_voice() {
+            if let Some(space) = registry::get(&room) {
+                space.leave_voice();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        if let Some(voice) = nook_media::voice::in_voice().and_then(|(room, _)| nook_media::voice::voice_of(&room)) {
+            voice.set_muted(!voice.muted());
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_deafen(&mut self, cx: &mut Context<Self>) {
+        if let Some(voice) = nook_media::voice::in_voice().and_then(|(room, _)| nook_media::voice::voice_of(&room)) {
+            voice.set_deafened(!voice.deafened());
+        }
+        cx.notify();
+    }
+
+    /// Asks for a picture, makes it small and sends it to every space as your picture (or cover).
+    pub fn choose_picture(&mut self, cover: bool, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Use this picture".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = asked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let made = std::fs::read(&path)
+                .map_err(|_| anyhow::anyhow!("That file could not be read."))
+                .and_then(|bytes| if cover { crate::picture::cover_thumb(&bytes) } else { crate::picture::square_thumb(&bytes) });
+            let _ = this.update(cx, |this, cx| match made {
+                Ok(url) => {
+                    this.set_picture(cover, Some(url));
+                    this.say(if cover { "Cover changed." } else { "Picture changed." }, cx);
+                }
+                Err(err) => this.say(err.to_string(), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Your picture (or cover) everywhere: Some sets it, None takes it away.
+    pub fn set_picture(&mut self, cover: bool, url: Option<String>) {
+        let key = if cover { "nook.cover.v1" } else { "nook.avatar.v1" };
+        match &url {
+            Some(url) => nook_core::store::store().set(key, url),
+            None => nook_core::store::store().remove(key),
+        }
+        let told = url.unwrap_or_default();
+        for space in registry::all() {
+            if cover {
+                space.announce_picture(None, Some(&told));
+            } else {
+                space.announce_picture(Some(&told), None);
+            }
+        }
+    }
+
+    /// The channel shown in a space: the one picked, or its first.
+    pub fn channel_in(&self, space: &Space) -> String {
+        if let Some(c) = self.picked.get(&space.room.id) {
+            if c.starts_with('@') {
+                return c.clone();
+            }
+            let chat = space.chat.lock();
+            if chat.log.channels(false).iter().any(|x| x == c) || chat.log.channels(true).iter().any(|x| x == c) {
+                return c.clone();
+            }
+        }
+        let chat = space.chat.lock();
+        chat.log.channels(false).into_iter().find(|c| chat.log.may_enter(&chat.me, c, false)).unwrap_or_else(|| "general".into())
+    }
+
+    pub fn go(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open() {
+            self.close_settings(window, cx);
+        }
+        self.page = page;
+        self.reply = None;
+        self.editing = None;
+        self.picker_for = None;
+        self.composer.update(cx, |c, cx| c.clear(cx));
+        crate::widgets::input::focus(&self.composer, window, cx);
+        cx.notify();
+    }
+
+    pub fn pick_channel(&mut self, channel: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Space(room) = &self.page {
+            self.picked.insert(room.clone(), channel);
+        }
+        self.reply = None;
+        self.editing = None;
+        self.picker_for = None;
+        self.composer.update(cx, |c, cx| c.clear(cx));
+        crate::widgets::input::focus(&self.composer, window, cx);
+        cx.notify();
+    }
+
+    pub fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        if dialog == Dialog::Settings {
+            return self.open_settings(None, window, cx);
+        }
+        self.error = None;
+        let (a_hint, a_text, b_hint): (&str, String, &str) = match &dialog {
+            Dialog::Join => ("Paste an invite link or code", String::new(), ""),
+            Dialog::Password { .. } => ("The space's password", String::new(), ""),
+            Dialog::Make => ("Name your space", String::new(), ""),
+            Dialog::Settings => ("Your name", me::display_name(), "https://your-server.example"),
+            Dialog::NewChannel { .. } => ("new-channel", String::new(), ""),
+            Dialog::Topic => ("What this channel is for", self.space().map(|s| {
+                let ch = self.channel_in(&s);
+                s.chat.lock().log.channel_list(false).into_iter().find(|c| c.name == ch).map(|c| c.topic).unwrap_or_default()
+            }).unwrap_or_default(), ""),
+            _ => ("", String::new(), ""),
+        };
+        let masked = matches!(dialog, Dialog::Password { .. });
+        self.field_a.update(cx, |f, cx| {
+            f.masked = masked;
+            f.set_placeholder(a_hint.to_string(), cx);
+            f.set_text(a_text, cx);
+            f.select_all_text(cx);
+        });
+        self.field_b.update(cx, |f, cx| {
+            f.set_placeholder(b_hint.to_string(), cx);
+            f.set_text(if matches!(dialog, Dialog::Settings) { default_server() } else { String::new() }, cx);
+        });
+        self.dialog = Some(dialog);
+        crate::widgets::input::focus(&self.field_a, window, cx);
+        cx.notify();
+    }
+
+    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.error = None;
+        crate::widgets::input::focus(&self.composer, window, cx);
+        cx.notify();
+    }
+
+    fn on_dialog_field(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_none() && self.settings_open() {
+            match event {
+                InputEvent::Submit => self.settings_submit(window, cx),
+                InputEvent::Escape => self.close_settings(window, cx),
+                _ => {}
+            }
+            return;
+        }
+        match event {
+            InputEvent::Submit => self.submit_dialog(window, cx),
+            InputEvent::Escape => self.close_dialog(window, cx),
+            _ => {}
+        }
+    }
+
+    pub fn submit_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let a = self.field_a.read(cx).text().trim().to_string();
+        let b = self.field_b.read(cx).text().trim().to_string();
+        match self.dialog.clone() {
+            Some(Dialog::Join) => {
+                let Some(link) = parse_link(&a) else {
+                    self.error = Some("That isn't an invite link or code.".into());
+                    return cx.notify();
+                };
+                let server = link.server.clone().unwrap_or_else(default_server);
+                if server.is_empty() {
+                    self.error = Some("The link doesn't name a server, and you haven't picked one.".into());
+                    return cx.notify();
+                }
+                if link.locked {
+                    self.open_dialog(Dialog::Password { secret: link.secret, server }, window, cx);
+                    return;
+                }
+                add_server(&server, false);
+                self.start(OpenSpace { secret: link.secret, server, ..Default::default() }, window, cx);
+            }
+            Some(Dialog::Password { secret, server }) => {
+                if a.is_empty() {
+                    return;
+                }
+                add_server(&server, false);
+                self.start(OpenSpace { secret, server, locked: true, password: a, ..Default::default() }, window, cx);
+            }
+            Some(Dialog::Make) => {
+                let server = new_space_server();
+                let server = if server.is_empty() { default_server() } else { server };
+                if server.is_empty() {
+                    self.error = Some("Add a server in Settings first.".into());
+                    return cx.notify();
+                }
+                let name: String = a.chars().take(48).collect();
+                let name = if name.is_empty() { format!("{}'s space", me::display_name()) } else { name };
+                self.start(OpenSpace { secret: new_secret(), server, fresh: true, name, ..Default::default() }, window, cx);
+            }
+            Some(Dialog::Settings) => {
+                if !a.is_empty() && a != me::display_name() {
+                    me::save_display_name(&a);
+                    for space in registry::all() {
+                        space.announce_profile();
+                    }
+                }
+                let server = server_url(&b);
+                if !server.is_empty() && server != default_server() {
+                    add_server(&server, true);
+                    set_default_server(&server);
+                    nook_core::rt::spawn(registry::catch_up());
+                }
+                self.close_dialog(window, cx);
+                self.say("Saved.", cx);
+            }
+            Some(Dialog::NewChannel { voice }) => {
+                let name = clean_channel(&a);
+                if name.is_empty() {
+                    return;
+                }
+                if let Some(space) = self.space() {
+                    if !space.chat.lock().can("channels") {
+                        self.error = Some("You can't make channels here.".into());
+                        return cx.notify();
+                    }
+                    space.write(|c| c.make_channel(&name, voice, &[]));
+                    self.close_dialog(window, cx);
+                    if !voice {
+                        self.pick_channel(name, window, cx);
+                    }
+                }
+            }
+            Some(Dialog::Topic) => {
+                if let Some(space) = self.space() {
+                    let ch = self.channel_in(&space);
+                    space.write(|c| c.set_topic(&ch, &a, false));
+                }
+                self.close_dialog(window, cx);
+            }
+            Some(Dialog::LeaveSpace) => self.leave_space(window, cx),
+            _ => self.close_dialog(window, cx),
+        }
+    }
+
+    /// Opens a space off the drawing thread (its key takes a moment to stretch), then shows it.
+    pub fn start(&mut self, open: OpenSpace, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = Some(if open.fresh { "Making your space…".into() } else { "Opening the space…".into() });
+        self.error = None;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { registry::open(open) });
+        cx.spawn_in(window, async move |this, cx| {
+            let space = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = None;
+                match space {
+                    Some(space) => {
+                        this.dialog = None;
+                        this.go(Page::Space(space.room.id.clone()), window, cx);
+                    }
+                    None => {
+                        this.error = Some("That code isn't right.".into());
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn leave_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(space) = self.space() else { return };
+        let room = space.room.id.clone();
+        let note = space.note();
+        registry::drop_space(&room);
+        if let Some(note) = note {
+            nook_core::rt::spawn(async move { nook_core::book::forget_space(&note).await });
+        }
+        self.dialog = None;
+        self.go(Page::Home, window, cx);
+        self.say("You left the space.", cx);
+    }
+
+    /// The account came over: off to the spaces.
+    fn adopted(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = None;
+        self.waiting = None;
+        self.error = None;
+        if !me::name_chosen() {
+            self.welcome_name.update(cx, |f, cx| f.set_text(name, cx));
+            self.has_account = false;
+            self.say("Your account is here. Pick a name to finish.", cx);
+            return cx.notify();
+        }
+        if known_servers().is_empty() {
+            self.has_account = false;
+            self.error = Some("Your account is here, but it names no server. Paste one.".into());
+            return cx.notify();
+        }
+        self.welcomed = true;
+        nook_core::rt::spawn(registry::load());
+        crate::widgets::input::focus(&self.composer, window, cx);
+        self.say(format!("Welcome back, {}.", me::display_name()), cx);
+    }
+
+    /// Copies the account of the Electron app on this computer.
+    pub fn bring_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match nook_core::import::import_from_electron() {
+            Ok(_) => self.adopted(me::display_name(), window, cx),
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Takes a link another device made ("Link a device" there).
+    pub fn take_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.link_input.read(cx).text().to_string();
+        let fallback = default_server();
+        let Some((code, server)) = nook_core::link::read_offer(&raw, &fallback) else {
+            self.error = Some("That isn't a link code. Paste the whole link, or the code and its server as CODE@server.".into());
+            return cx.notify();
+        };
+        self.busy = Some("Linking…".into());
+        self.error = None;
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { nook_core::rt::wait(nook_core::link::take_offer(&code, &server)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(name) => this.adopted(name, window, cx),
+                Err(e) => {
+                    this.busy = None;
+                    this.error = Some(e);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows a code here for the signed-in device to type, and waits for the account.
+    pub fn show_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = server_url(self.welcome_server.read(cx).text());
+        let server = if typed.is_empty() { default_server() } else { typed };
+        if server.is_empty() {
+            self.error = Some("Paste your server's address first: the link waits there.".into());
+            return cx.notify();
+        }
+        self.wait_stop.store(false, std::sync::atomic::Ordering::SeqCst);
+        let waiting = nook_core::link::start_waiting(&server);
+        self.waiting = Some(waiting.clone());
+        self.error = None;
+        cx.notify();
+        let stop = self.wait_stop.clone();
+        let task = cx.background_executor().spawn(async move { nook_core::rt::wait(nook_core::link::wait_for_link(waiting, move || stop.load(std::sync::atomic::Ordering::SeqCst))) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(name) => this.adopted(name, window, cx),
+                Err(e) => {
+                    if this.waiting.is_some() {
+                        this.waiting = None;
+                        this.error = Some(e);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn stop_waiting(&mut self, cx: &mut Context<Self>) {
+        self.wait_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.waiting = None;
+        cx.notify();
+    }
+
+    fn finish_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.welcome_name.read(cx).text().trim().to_string();
+        let server = server_url(self.welcome_server.read(cx).text());
+        if name.is_empty() {
+            self.error = Some("Pick a name people will see.".into());
+            return cx.notify();
+        }
+        if known_servers().is_empty() && server.is_empty() {
+            self.error = Some("Nook needs a server to meet on. Paste its address.".into());
+            return cx.notify();
+        }
+        me::save_display_name(&name);
+        if !server.is_empty() {
+            add_server(&server, true);
+            set_default_server(&server);
+        }
+        self.error = None;
+        self.welcomed = true;
+        nook_core::rt::spawn(registry::load());
+        crate::widgets::input::focus(&self.composer, window, cx);
+        cx.notify();
+    }
+
+    fn on_composer(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Submit => self.send(window, cx),
+            InputEvent::Escape => {
+                if self.editing.is_some() {
+                    self.editing = None;
+                    self.composer.update(cx, |c, cx| c.clear(cx));
+                } else {
+                    self.reply = None;
+                }
+                cx.notify();
+            }
+            InputEvent::UpAtTop => {
+                if self.composer.read(cx).text().is_empty() {
+                    self.edit_last(cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn edit_last(&mut self, cx: &mut Context<Self>) {
+        let Some(space) = self.space() else { return };
+        let me_key = space.chat.lock().me.clone();
+        let last = self.messages.iter().rev().find(|m| m.author == me_key && !m.retracted && m.poll.is_none()).cloned();
+        if let Some(m) = last {
+            self.start_edit(&m, cx);
+        }
+    }
+
+    pub fn start_edit(&mut self, m: &Message, cx: &mut Context<Self>) {
+        self.editing = Some(m.id.clone());
+        self.reply = None;
+        let text = m.text.clone();
+        self.composer.update(cx, |c, cx| c.set_text(text, cx));
+        cx.notify();
+    }
+
+    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).text().trim_end().to_string();
+        let Some(space) = self.space() else { return };
+        let channel = self.channel_in(&space);
+        if let Some(id) = self.editing.take() {
+            if !text.trim().is_empty() {
+                space.write(|c| c.edit(&id, &text));
+            }
+            self.composer.update(cx, |c, cx| c.clear(cx));
+            return cx.notify();
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/me ") {
+            if !channel.starts_with('@') {
+                space.write(|c| c.say(rest, &channel, None, false, true, &[]));
+                self.composer.update(cx, |c, cx| c.clear(cx));
+                return;
+            }
+        }
+        if let Some(to) = channel.strip_prefix('@') {
+            let sent = space.write(|c| c.say_direct(to, &text, &[]));
+            if sent.is_none() {
+                self.say("They can't get direct messages here yet.", cx);
+                return;
+            }
+        } else {
+            let may = {
+                let chat = space.chat.lock();
+                chat.log.may_talk(&chat.me, &channel)
+            };
+            if !may {
+                self.say("You can't write in this channel.", cx);
+                return;
+            }
+            let reply = self.reply.take().map(|m| m.id.clone());
+            space.write(|c| c.say(&text, &channel, reply.as_deref(), false, false, &[]));
+        }
+        self.composer.update(cx, |c, cx| c.clear(cx));
+        cx.notify();
+    }
+
+    /// Rebuilds what the list draws when the channel or its messages moved.
+    pub fn refresh_messages(&mut self, space: &Space, channel: &str) {
+        let (messages, generation) = {
+            let chat = space.chat.lock();
+            let list: Arc<Vec<Arc<Message>>> = match channel.strip_prefix('@') {
+                Some(other) => Arc::new(chat.direct_with(other).into_iter().map(Arc::new).collect()),
+                None => chat.log.messages_in(channel),
+            };
+            let generation = chat.log.generation();
+            (list, generation)
+        };
+        let shown = Shown {
+            room: space.room.id.clone(),
+            channel: channel.to_string(),
+            count: messages.len(),
+            newest: messages.last().map(|m| m.id.clone()).unwrap_or_default(),
+            generation: if channel.starts_with('@') { self.generation } else { generation },
+        };
+        if shown == self.shown {
+            return;
+        }
+        let same_place = shown.room == self.shown.room && shown.channel == self.shown.channel;
+        self.by_id = messages.iter().enumerate().map(|(i, m)| (m.id.clone(), i)).collect();
+        self.messages = messages;
+        if same_place {
+            let old = self.list.item_count();
+            // Rows may change in place (an edit, a reaction): redraw them all, keep the place.
+            self.list.splice(0..old, self.messages.len());
+        } else {
+            self.list.reset(self.messages.len());
+            self.list.scroll_to_end();
+            self.open_spoilers.clear();
+        }
+        self.shown = shown;
+        if !channel.starts_with('@') {
+            space.mark_read(channel);
+        } else {
+            space.mark_direct_read(&channel[1..]);
+        }
+    }
+}
+
+/// A channel's name as the web client makes it: lower case, dashes for spaces, short.
+pub fn clean_channel(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.trim().to_lowercase().chars() {
+        if c.is_whitespace() || c == '-' || c == '_' {
+            if !out.ends_with('-') && !out.is_empty() {
+                out.push('-');
+            }
+        } else if c.is_alphanumeric() {
+            out.push(c);
+        }
+    }
+    out.trim_end_matches('-').chars().take(32).collect()
+}
+
+impl Focusable for NookApp {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for NookApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let body = if !self.welcomed {
+            self.render_welcome(window, cx).into_any_element()
+        } else {
+            div()
+                .flex()
+                .size_full()
+                .child(self.render_space_bar(cx))
+                .child(if self.settings_open() {
+                    self.render_settings(window, cx)
+                } else {
+                    match self.space() {
+                        Some(space) => self.render_space(space, window, cx).into_any_element(),
+                        None => self.render_home(cx).into_any_element(),
+                    }
+                })
+                .into_any_element()
+        };
+        let bar = self.render_title_bar(window, cx);
+        div()
+            .id("root")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.settings_open() && this.dialog.is_none() {
+                    this.close_settings(window, cx);
+                }
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.surface_0)
+            .text_color(t.text_primary)
+            .font_family(SANS)
+            .text_size(px(15.))
+            .line_height(px(22.))
+            .child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(body)
+            .children(self.dialog.clone().map(|d| self.render_dialog(d, window, cx)))
+            .children(self.busy.clone().map(|b| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(t.scrim)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().px(px(20.)).py(px(14.)).rounded(px(14.)).bg(t.surface_1).font_weight(FontWeight::SEMIBOLD).child(b))
+            }))
+            .children(self.toast.clone().map(|(text, _)| {
+                div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
+                    div().px(px(16.)).py(px(10.)).rounded(px(12.)).bg(t.brand).text_color(t.on_brand).text_size(px(14.)).shadow_lg().child(SharedString::from(text)),
+                )
+            })),
+            )
+    }
+}
