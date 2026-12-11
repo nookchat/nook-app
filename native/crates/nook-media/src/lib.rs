@@ -6,5 +6,6 @@ pub mod board;
 pub mod dsp;
 pub mod link;
 pub mod people;
+pub mod video;
 pub mod screen;
 pub mod voice;
