@@ -17,6 +17,20 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-11-5',
+    title: 'The small app comes to the Mac',
+    items: [
+      'The small, fast Nook app now runs on Macs too, Apple silicon and Intel.',
+      'It shows the game you play and the song you play on Spotify under your name. Turn either off in Settings, Activity.',
+      'Add soundboard sounds from a YouTube link.',
+      'Start a new space from a template, or bring a Discord server\'s channels and roles from its template link.',
+      'Click somebody\'s name for their full profile: their cover, status, and the song and game they have on.',
+      'See where others are writing in a note.',
+      'Connect Claude to your spaces, or delete your account, from Settings.',
+      'The computer stays awake while your files send.',
+    ],
+  },
+  {
     id: '2026-12-11-4',
     title: 'The small Windows app does it all',
     items: [
