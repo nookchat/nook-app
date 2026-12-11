@@ -361,6 +361,13 @@ impl NookApp {
                 }
             }))
             .child(div().min_w_full().min_h_full().p(px(16.)).flex().items_center().justify_center().child(shown))
+            // A click anywhere on a video pauses it, and another plays it again.
+            .when_some(player.clone(), |d, p| {
+                d.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
+                    p.toggle();
+                    cx.notify();
+                }))
+            })
             .when(count > 1, |d| {
                 let arrow = |id: &'static str, glyph: &'static str| {
                     div()
@@ -378,8 +385,14 @@ impl NookApp {
                         .hover(|s| s.bg(gpui::black().opacity(0.75)))
                         .child(icon(glyph, 22., gpui::white()))
                 };
-                d.child(arrow("v-last", "chevron-left").left(px(16.)).on_click(cx.listener(|this, _, _, cx| this.step_viewer(-1, cx))))
-                    .child(arrow("v-next", "chevron-right").right(px(16.)).on_click(cx.listener(|this, _, _, cx| this.step_viewer(1, cx))))
+                d.child(arrow("v-last", "chevron-left").left(px(16.)).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.step_viewer(-1, cx);
+                })))
+                .child(arrow("v-next", "chevron-right").right(px(16.)).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.step_viewer(1, cx);
+                })))
             });
 
         let mut overlay = div()
