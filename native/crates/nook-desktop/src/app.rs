@@ -87,6 +87,10 @@ pub struct NookApp {
     pub space_menu: bool,
     /// The screens on the stage, as gpui holds their pictures.
     pub stage: crate::stage::Shown,
+    /// The menu to pick a screen or window to share, while open.
+    pub share_menu: Option<crate::share::ShareMenu>,
+    pub share_generation: u64,
+    pub share_thumbs: crate::stage::Shown,
     /// A picture or video open over the window.
     pub viewer: Option<crate::viewer::Viewer>,
     pub viewer_focus: FocusHandle,
@@ -341,6 +345,9 @@ impl NookApp {
             show_members: true,
             space_menu: false,
             stage: Default::default(),
+            share_menu: None,
+            share_generation: 0,
+            share_thumbs: Default::default(),
             viewer: None,
             viewer_focus: cx.focus_handle(),
             frames: Default::default(),
@@ -1215,9 +1222,9 @@ impl Render for NookApp {
                     this.open_side(crate::side::Side::Search, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleShare, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleShare, window, cx| {
                 match nook_media::voice::in_voice().and_then(|(room, _)| registry::get(&room)) {
-                    Some(space) => this.toggle_share(space, cx),
+                    Some(space) => this.toggle_share(space, window, cx),
                     None => this.say("Join a voice channel to share your screen.", cx),
                 }
             }))
@@ -1226,7 +1233,9 @@ impl Render for NookApp {
                 this.add_paths(list, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.stage.full && this.viewer.is_none() && this.dialog.is_none() {
+                if ev.keystroke.key == "escape" && this.share_menu.is_some() {
+                    this.close_share_menu(window, cx);
+                } else if ev.keystroke.key == "escape" && this.stage.full && this.viewer.is_none() && this.dialog.is_none() {
                     this.leave_full_stage(window);
                     cx.notify();
                 } else if ev.keystroke.key == "escape" && this.settings_open() && this.dialog.is_none() {
@@ -1251,6 +1260,7 @@ impl Render for NookApp {
                     .child(body)
             .children(self.dialog.clone().map(|d| self.render_dialog(d, window, cx)))
             .children(self.render_full_stage(window, cx))
+            .children(self.render_share_menu(window, cx))
             .children(self.render_viewer(window, cx))
             .children(self.busy.clone().map(|b| {
                 div()

@@ -423,29 +423,6 @@ impl NookApp {
         }
         Some(stage.into_any_element())
     }
-
-    /// Shares a screen or window here: Windows asks which.
-    pub fn toggle_share(&mut self, space: Arc<Space>, cx: &mut Context<Self>) {
-        let Some(voice) = nook_media::voice::voice_of(&space.room.id) else { return };
-        if voice.screens.sharing() {
-            voice.screens.stop_sharing();
-            cx.notify();
-            return;
-        }
-        let channel = nook_core::space::VoiceLink::channel(&*voice);
-        let screens = voice.screens.clone();
-        let picking = cx.background_executor().spawn(async move { screens.share(channel) });
-        cx.spawn(async move |this, cx| {
-            let result = picking.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Err(err) = result {
-                    this.say(err, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
 }
 
 #[cfg(test)]

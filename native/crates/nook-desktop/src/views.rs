@@ -430,7 +430,7 @@ impl NookApp {
                 .when(sharing, |d| d.text_color(t.danger))
                 .child(icon(if sharing { "stop" } else { "monitor" }, 16., if sharing { t.danger } else { t.text_secondary.opacity(0.75) }))
                 .child(div().flex_1().truncate().child(if sharing { "Stop sharing" } else { "Share your screen" }))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_share(share_space.clone(), cx))),
+                .on_click(cx.listener(move |this, _, window, cx| this.toggle_share(share_space.clone(), window, cx))),
         );
         if let Some(screens) = &screens {
             let peers = space.peers();
@@ -655,7 +655,7 @@ impl NookApp {
                         .child({
                             let sharing = voice.screens.sharing();
                             let share_space = space.clone();
-                            tool("v-screen", if sharing { "stop" } else { "monitor" }, false, sharing).on_click(cx.listener(move |this, _, _, cx| this.toggle_share(share_space.clone(), cx)))
+                            tool("v-screen", if sharing { "stop" } else { "monitor" }, false, sharing).on_click(cx.listener(move |this, _, window, cx| this.toggle_share(share_space.clone(), window, cx)))
                         }),
                 )
                 .into_any_element(),

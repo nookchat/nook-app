@@ -14,6 +14,7 @@ mod notify;
 mod outbox;
 mod picture;
 mod settings;
+mod share;
 mod side;
 mod sounds;
 mod stage;

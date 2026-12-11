@@ -8,4 +8,5 @@ pub mod link;
 pub mod people;
 pub mod video;
 pub mod screen;
+pub mod sources;
 pub mod voice;

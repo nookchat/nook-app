@@ -331,6 +331,28 @@ fn shrink(bgra: &[u8], w: usize, h: usize, out: &mut Vec<u8>) -> (usize, usize) 
     (nw, nh)
 }
 
+/// Captures one screen or window until told to stop, on the thread it was picked on.
+fn capture<T: TryInto<windows_capture::settings::GraphicsCaptureItemType>>(item: T, flags: GrabberFlags) {
+    let settings = Settings::new(
+        item,
+        CursorCaptureSettings::WithCursor,
+        DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default,
+        MinimumUpdateIntervalSettings::Custom(Duration::from_millis(16)),
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        flags,
+    );
+    if let Err(e) = Grabber::start(settings) {
+        log::warn!("screen: the capture stopped: {e}");
+    }
+}
+
+/// A number for a new picture, so the window knows it changed.
+pub(crate) fn next_seq() -> u64 {
+    FRAME_SEQ.fetch_add(1, Ordering::SeqCst)
+}
+
 impl GraphicsCaptureApiHandler for Grabber {
     type Flags = GrabberFlags;
     type Error = anyhow::Error;
@@ -533,6 +555,11 @@ impl Screens {
     /// Asks Windows which screen or window to share, then shares it. Blocks while the picker is
     /// open: call it off the drawing thread. Ok(false) when the picker was closed.
     pub fn share(&self, channel: Option<String>) -> Result<bool, String> {
+        self.share_target(channel, None)
+    }
+
+    /// Shares one screen or window, or with None asks Windows which.
+    pub fn share_target(&self, channel: Option<String>, target: Option<crate::sources::Target>) -> Result<bool, String> {
         if self.sharing() {
             return Ok(true);
         }
@@ -546,43 +573,47 @@ impl Screens {
         std::thread::Builder::new()
             .name("nook-screen".into())
             .spawn(move || {
-                // For checks: the main screen, without asking.
-                if std::env::var("NOOK_TEST_SHARE_PRIMARY").is_ok() {
-                    let Ok(monitor) = windows_capture::monitor::Monitor::primary() else {
-                        let _ = told.send(Err("No screen.".into()));
-                        return;
-                    };
-                    let settings = Settings::new(monitor, CursorCaptureSettings::WithCursor, DrawBorderSettings::WithoutBorder, SecondaryWindowSettings::Default, MinimumUpdateIntervalSettings::Custom(Duration::from_millis(16)), DirtyRegionSettings::Default, ColorFormat::Bgra8, flags);
-                    let _ = told.send(Ok(true));
-                    if let Err(e) = Grabber::start(settings) {
-                        log::warn!("screen: the capture stopped: {e}");
+                use crate::sources::Target;
+                let target = if std::env::var("NOOK_TEST_SHARE_PRIMARY").is_ok() {
+                    match windows_capture::monitor::Monitor::primary() {
+                        Ok(m) => Some(Target::Screen(m.as_raw_hmonitor() as isize)),
+                        Err(_) => {
+                            let _ = told.send(Err("No screen.".into()));
+                            return;
+                        }
                     }
-                    return;
-                }
-                let picked = match GraphicsCapturePicker::pick_item() {
-                    Ok(Some(item)) => item,
-                    Ok(None) => {
-                        let _ = told.send(Ok(false));
-                        return;
-                    }
-                    Err(e) => {
-                        let _ = told.send(Err(format!("The screen picker did not open: {e}")));
-                        return;
-                    }
+                } else {
+                    target
                 };
-                let settings = Settings::new(
-                    picked,
-                    CursorCaptureSettings::WithCursor,
-                    DrawBorderSettings::WithoutBorder,
-                    SecondaryWindowSettings::Default,
-                    MinimumUpdateIntervalSettings::Custom(Duration::from_millis(16)),
-                    DirtyRegionSettings::Default,
-                    ColorFormat::Bgra8,
-                    flags,
-                );
-                let _ = told.send(Ok(true));
-                if let Err(e) = Grabber::start(settings) {
-                    log::warn!("screen: the capture stopped: {e}");
+                match target {
+                    Some(Target::Screen(handle)) => {
+                        let _ = told.send(Ok(true));
+                        capture(windows_capture::monitor::Monitor::from_raw_hmonitor(handle as _), flags);
+                    }
+                    Some(Target::Window(handle)) => {
+                        let window = windows_capture::window::Window::from_raw_hwnd(handle as _);
+                        if !window.is_valid() {
+                            let _ = told.send(Err("That window has closed.".into()));
+                            return;
+                        }
+                        let _ = told.send(Ok(true));
+                        capture(window, flags);
+                    }
+                    None => {
+                        let picked = match GraphicsCapturePicker::pick_item() {
+                            Ok(Some(item)) => item,
+                            Ok(None) => {
+                                let _ = told.send(Ok(false));
+                                return;
+                            }
+                            Err(e) => {
+                                let _ = told.send(Err(format!("The screen picker did not open: {e}")));
+                                return;
+                            }
+                        };
+                        let _ = told.send(Ok(true));
+                        capture(picked, flags);
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
