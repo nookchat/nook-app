@@ -8,11 +8,13 @@ mod emoji;
 mod emoji_data;
 mod format;
 mod media;
+mod logfile;
 mod notify;
 mod outbox;
 mod picture;
 mod settings;
 mod side;
+mod sounds;
 mod stage;
 mod theme;
 mod update;
@@ -53,6 +55,7 @@ fn main() {
         if let Some(done) = nook_core::import::adopt_if_new() {
             log::info!("came over from the Nook app: {} settings", done.keys);
         }
+        logfile::start();
         notify::claim_app_id();
         update::start();
         load_fonts(cx);

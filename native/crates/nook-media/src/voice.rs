@@ -234,6 +234,20 @@ impl Voice {
         self.state.lock().deafened
     }
 
+    /// The voice channel a session stands in, this device's own included.
+    pub fn where_is(&self, session: &str) -> Option<String> {
+        let state = self.state.lock();
+        if session == self.self_id {
+            return state.channel.clone();
+        }
+        state.standing.get(session).cloned()
+    }
+
+    /// The voice channel this device is in.
+    pub fn here(&self) -> Option<String> {
+        self.state.lock().channel.clone()
+    }
+
     pub fn self_id(&self) -> &str {
         &self.self_id
     }

@@ -651,7 +651,7 @@ impl NookApp {
                         .child(tool("v-mute", if muted { "mic-off" } else { "mic" }, true, muted).on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))))
                         .child(tool("v-deaf", if deaf { "headphones-off" } else { "headphones" }, true, deaf).on_click(cx.listener(|this, _, _, cx| this.toggle_deafen(cx))))
                         .child(tool("v-camera", "camera-off", false, false).on_click(cx.listener(|this, _, _, cx| this.say("Your camera is coming to the desktop app soon.", cx))))
-                        .child(tool("v-music", "music", false, false).on_click(cx.listener(|this, _, _, cx| this.say("The soundboard is coming to the desktop app soon.", cx))))
+                        .child(tool("v-music", "music", false, false).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Board, window, cx))))
                         .child({
                             let sharing = voice.screens.sharing();
                             let share_space = space.clone();

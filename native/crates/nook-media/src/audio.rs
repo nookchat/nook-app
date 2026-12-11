@@ -490,7 +490,7 @@ pub fn testing() -> bool {
 }
 
 /// Finds a device by name, or the system's own.
-fn pick(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Device> {
+pub(crate) fn pick(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Device> {
     if !name.is_empty() {
         let list: Vec<cpal::Device> = if input { host.input_devices().ok()?.collect() } else { host.output_devices().ok()?.collect() };
         if let Some(found) = list.into_iter().find(|d| d.to_string() == name) {
@@ -867,6 +867,16 @@ impl Engine {
         while source.waiting.len() > MOST_WAITING {
             source.waiting.pop_front();
         }
+    }
+
+    /// A whole sound at 48kHz, queued at once: not trimmed as a voice is, so it plays to its end.
+    pub fn push_f32(&self, id: &str, samples: &[f32]) {
+        let mut mixer = self.mixer.lock();
+        let Some(source) = mixer.sources.get_mut(id) else { return };
+        let mut out = Vec::with_capacity(samples.len() * 2);
+        source.resampler.run(samples, &mut out);
+        source.waiting.extend(out);
+        source.playing = true;
     }
 
     pub fn talking(&self, id: &str) -> bool {

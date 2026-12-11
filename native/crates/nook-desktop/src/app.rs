@@ -202,7 +202,8 @@ impl NookApp {
         // The core speaks from its own threads: everything it says comes here through a channel.
         let (tx, rx) = async_channel::unbounded::<Notice>();
         let listener = notice::listen(move |n| {
-            if let Notice::Space { what: SpaceNotice::Data { .. }, .. } = n {
+            if let Notice::Space { room, what: SpaceNotice::Data { from, raw } } = n {
+                crate::sounds::heard(room, from, raw);
                 return;
             }
             let _ = tx.try_send(n.clone());

@@ -18,6 +18,8 @@ pub enum Side {
     Threads,
     /// A thread, by the message it hangs from.
     Thread(String),
+    /// The sounds people added, to play in the voice channel.
+    Board,
 }
 
 /// The most results search shows.
@@ -34,6 +36,11 @@ impl NookApp {
                 Side::Thread(_) => {
                     self.thread_composer.update(cx, |c, cx| c.clear(cx));
                     crate::widgets::input::focus(&self.thread_composer, window, cx);
+                }
+                Side::Board => {
+                    if let Some(space) = self.space() {
+                        crate::sounds::warm(&space);
+                    }
                 }
                 _ => {}
             }
@@ -97,6 +104,7 @@ impl NookApp {
             Side::Pins => ("Pinned", self.side_pins(space, cx)),
             Side::Threads => ("Threads", self.side_threads(space, cx)),
             Side::Thread(root) => ("Thread", self.side_thread(space, root, window, cx)),
+            Side::Board => ("Soundboard", self.side_board(space, cx)),
         };
         div()
             .w(px(340.))
@@ -225,6 +233,83 @@ impl NookApp {
             list = list.child(self.side_card(m, false, move |this, window, cx| this.jump_to(&target, window, cx), cx));
         }
         list.into_any_element()
+    }
+
+    fn side_board(&mut self, space: &Arc<Space>, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let (sounds, groups, can) = {
+            let chat = space.chat.lock();
+            (chat.log.board_sounds(), chat.log.board_groups(), chat.can("soundboard"))
+        };
+        let in_voice = nook_media::voice::voice_of(&space.room.id).and_then(|v| v.here()).is_some();
+        let mut list = div().id("side-board").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(4.)).p(px(12.));
+        let hint = if !can {
+            Some("Your level cannot use the soundboard.")
+        } else if sounds.is_empty() {
+            Some("Nobody has added a sound here yet. Add them from Nook on the web or the other desktop app.")
+        } else if !in_voice {
+            Some("Join a voice channel to play sounds. Only the people in it hear them.")
+        } else {
+            None
+        };
+        if let Some(hint) = hint {
+            list = list.child(div().p(px(4.)).pb(px(8.)).text_size(px(13.)).text_color(t.text_muted).child(hint));
+        }
+        if !sounds.is_empty() {
+            list = list.child(div().px(px(4.)).pb(px(8.)).text_size(px(12.)).text_color(t.text_muted).child("Right click a sound to hear it yourself first."));
+        }
+        // Sounds in no group first, then each group in its order.
+        let mut sections: Vec<(String, Vec<_>)> = vec![(String::new(), sounds.iter().filter(|s| s.group.is_empty() || !groups.iter().any(|g| g.id == s.group)).cloned().collect())];
+        for g in groups.iter() {
+            sections.push((format!("{} {}", g.emoji, g.label).trim().to_string(), sounds.iter().filter(|s| s.group == g.id).cloned().collect()));
+        }
+        for (title, items) in sections {
+            if items.is_empty() {
+                continue;
+            }
+            if !title.is_empty() {
+                list = list.child(div().pt(px(10.)).pb(px(2.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child(title));
+            }
+            let mut grid = div().flex().flex_wrap().gap(px(6.));
+            for s in items {
+                let id = s.id.clone();
+                let preview_id = s.id.clone();
+                grid = grid.child(
+                    div()
+                        .id(SharedString::from(format!("sound-{}", s.id)))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(8.))
+                        .bg(t.surface_1)
+                        .border_1()
+                        .border_color(t.border)
+                        .text_size(px(13.5))
+                        .when(can && in_voice, |d| d.cursor_pointer().hover(|s| s.bg(t.surface_2)))
+                        .when(!(can && in_voice), |d| d.opacity(0.55))
+                        .child(div().text_size(px(16.)).child(if s.emoji.is_empty() { "🔊".to_string() } else { s.emoji.clone() }))
+                        .child(div().max_w(px(200.)).truncate().child(s.label.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.play_sound(&id, cx)))
+                        .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                            if let Some(space) = this.space() {
+                                crate::sounds::preview(&space, &preview_id);
+                            }
+                            cx.stop_propagation();
+                        })),
+                );
+            }
+            list = list.child(grid);
+        }
+        list.into_any_element()
+    }
+
+    pub fn play_sound(&mut self, board_id: &str, cx: &mut Context<Self>) {
+        let Some(space) = self.space() else { return };
+        if let Err(why) = crate::sounds::send(&space, board_id) {
+            self.say(why, cx);
+        }
     }
 
     fn side_threads(&mut self, space: &Arc<Space>, cx: &mut Context<Self>) -> AnyElement {
