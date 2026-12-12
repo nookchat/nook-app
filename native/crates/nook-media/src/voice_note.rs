@@ -134,7 +134,7 @@ impl Recording {
     pub fn finish(&self) -> Option<Vec<f32>> {
         self.end();
         let raw = std::mem::take(&mut *self.samples.lock());
-        let out = resample(&raw, self.rate, RATE);
+        let out = crate::dsp::resample(&raw, self.rate, RATE);
         let most = (MOST_SECONDS * RATE as f32) as usize;
         let out: Vec<f32> = out.into_iter().take(most).collect();
         (out.len() as f32 / RATE as f32 >= LEAST_SECONDS).then_some(out)
@@ -153,24 +153,6 @@ impl Drop for Recording {
     }
 }
 
-fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == to || from == 0 {
-        return samples.to_vec();
-    }
-    let step = from as f64 / to as f64;
-    let n = (samples.len() as f64 / step) as usize;
-    (0..n)
-        .map(|i| {
-            let at = i as f64 * step;
-            let a = at.floor() as usize;
-            let frac = (at - a as f64) as f32;
-            let x = samples.get(a).copied().unwrap_or(0.0);
-            let y = samples.get(a + 1).copied().unwrap_or(x);
-            x + (y - x) * frac
-        })
-        .collect()
-}
-
 /// The length, in seconds, rounded to a tenth as the web app keeps it.
 pub fn seconds_of(samples: &[f32]) -> f64 {
     (samples.len() as f64 / RATE as f64 * 10.0).round() / 10.0
@@ -181,16 +163,16 @@ pub fn seconds_of(samples: &[f32]) -> f64 {
 /// 20ms at 48kHz.
 const FRAME: usize = 960;
 
-/// Mono at 48kHz to an Ogg Opus file, at 64kbps as the web app records.
+/// Mono at 48kHz to an Ogg Opus file, as clear as a call.
 pub fn encode(samples: &[f32]) -> Option<Vec<u8>> {
     let mut err = 0;
-    let enc = unsafe { unsafe_libopus::opus_encoder_create(RATE as i32, 1, unsafe_libopus::OPUS_APPLICATION_VOIP, &mut err) };
+    let enc = unsafe { unsafe_libopus::opus_encoder_create(RATE as i32, 1, unsafe_libopus::OPUS_APPLICATION_AUDIO, &mut err) };
     if enc.is_null() || err != 0 {
         return None;
     }
     let mut look_ahead = 0i32;
     unsafe {
-        unsafe_libopus::opus_encoder_ctl!(enc, unsafe_libopus::OPUS_SET_BITRATE_REQUEST, 64_000i32);
+        unsafe_libopus::opus_encoder_ctl!(enc, unsafe_libopus::OPUS_SET_BITRATE_REQUEST, crate::audio::VOICE_BITRATE);
         unsafe_libopus::opus_encoder_ctl!(enc, unsafe_libopus::OPUS_GET_LOOKAHEAD_REQUEST, &mut look_ahead);
     }
     let pre_skip = look_ahead.max(0) as u16;

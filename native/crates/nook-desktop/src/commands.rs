@@ -62,7 +62,7 @@ impl NookApp {
             }
             "sound" => {
                 if arg.is_empty() {
-                    self.open_side(crate::side::Side::Board, window, cx);
+                    self.open_sound_menu(cx);
                 } else {
                     let sounds = space.chat.lock().log.board_sounds();
                     match sounds.iter().find(|s| s.label.eq_ignore_ascii_case(&arg)) {

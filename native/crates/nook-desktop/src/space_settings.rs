@@ -38,6 +38,7 @@ fn tabs(space: &Space) -> Vec<(&'static str, &'static str, &'static str)> {
     let mut out = vec![];
     if chat.can("space") {
         out.push(("overview", "Overview", "settings"));
+        out.push(("quality", "Voice & video quality", "signal"));
     }
     if chat.can("channels") {
         out.push(("channels", "Channels", "hash"));
@@ -47,6 +48,9 @@ fn tabs(space: &Space) -> Vec<(&'static str, &'static str, &'static str)> {
     }
     if chat.can("levels") {
         out.push(("levels", "Levels", "crown"));
+    }
+    if chat.can("soundboard") {
+        out.push(("soundboard", "Soundboard", "music"));
     }
     if chat.can("remove") {
         out.push(("removed", "Removed people", "shield"));
@@ -58,6 +62,44 @@ fn tabs(space: &Space) -> Vec<(&'static str, &'static str, &'static str)> {
         out.push(("danger", "Clear or delete", "trash"));
     }
     out
+}
+
+/// One of a few choices, with a dot in the one that is on.
+fn choice_row(id: String, label: &'static str, about: &'static str, on: bool, cx: &gpui::App) -> gpui::Stateful<gpui::Div> {
+    let t = theme(cx);
+    let edge = if on { t.accent } else { t.text_muted };
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .min_h(px(52.))
+        .px(px(14.))
+        .py(px(8.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(if on { t.accent } else { t.border })
+        .cursor_pointer()
+        .hover(|s| s.bg(t.surface_2))
+        .child(
+            div()
+                .flex_none()
+                .size(px(18.))
+                .rounded(px(9.))
+                .border_2()
+                .border_color(edge)
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on, |d| d.child(div().size(px(8.)).rounded(px(4.)).bg(t.accent))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(div().text_size(px(12.5)).line_height(px(17.)).text_color(t.text_muted).child(about)),
+        )
 }
 
 pub fn may_open(space: &Space) -> bool {
@@ -189,7 +231,10 @@ impl NookApp {
         let all = tabs(&space);
         let Some(s) = self.space_settings.as_ref() else { return div().into_any_element() };
         let (tab, channel) = (s.tab, s.channel.clone());
-        let space_name = space.chat.lock().log.space_name();
+        let (space_name, space_picture) = {
+            let chat = space.chat.lock();
+            (chat.log.space_name(), chat.log.space_picture())
+        };
 
         let mut nav = div()
             .id("space-settings-nav")
@@ -205,8 +250,22 @@ impl NookApp {
             .bg(t.surface_1)
             .border_r_1()
             .border_color(t.border)
-            .child(div().px(px(12.)).font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(20.)).line_height(px(26.)).child("Space settings"))
-            .child(div().px(px(12.)).pb(px(12.)).truncate().text_size(px(13.)).text_color(t.text_muted).child(space_name));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(12.))
+                    .pb(px(14.))
+                    .child(bar_face(&space.room.id, &space_name, &space_picture, 44., false, "space-settings-face".into(), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(18.)).line_height(px(24.)).child(space_name))
+                            .child(div().text_size(px(12.5)).line_height(px(17.)).text_color(t.text_muted).child("Space settings")),
+                    ),
+            );
         for (id, label, glyph) in all.iter().copied() {
             let on = id == tab;
             nav = nav.child(
@@ -237,6 +296,8 @@ impl NookApp {
             ("overview", _) => self.overview_page(&space, window, cx),
             ("channels", None) => self.channels_page(&space, cx),
             ("members", _) => self.members_page(&space, cx),
+            ("quality", _) => self.quality_page(&space, cx),
+            ("soundboard", _) => self.soundboard_page(&space, cx),
             ("levels", _) => self.levels_page(&space, window, cx),
             ("removed", _) => self.removed_page(&space, cx),
             ("webhooks", _) => self.webhooks_page(&space, window, cx),
@@ -382,6 +443,50 @@ impl NookApp {
             });
         })
         .detach();
+    }
+
+    // ---- Voice and video quality ----
+
+    /// How good voices and shared screens may be here, for everybody. It takes hold at once, in
+    /// calls going on too.
+    fn quality_page(&mut self, space: &Arc<Space>, cx: &mut Context<Self>) -> AnyElement {
+        let now = space.chat.lock().log.quality();
+        let voice = [
+            (0, "Best", "128 kbps. As good as Nook goes."),
+            (96, "High", "96 kbps. Hard to tell from the best."),
+            (64, "Good", "64 kbps. Clear voices, for half the data."),
+            (32, "Light", "32 kbps. For slow connections. Plain, but easy to follow."),
+        ];
+        let screen = [
+            (0, "Best", "Up to 1080p. Small text stays sharp."),
+            (720, "720p", "Good for games and films, with a lighter upload."),
+            (480, "480p", "For slow connections. Small text is hard to read."),
+        ];
+        let mut voices = self.section("Voices", cx).child(note("The most anybody's voice may use in this space.", cx));
+        for (value, label, about) in voice {
+            voices = voices.child(choice_row(format!("voice-q-{value}"), label, about, now.voice_kbps == value, cx).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(space) = this.settings_space() {
+                    let held = space.chat.lock().log.quality().voice_kbps;
+                    if held != value {
+                        space.write(|c| c.set_voice_quality(value));
+                    }
+                }
+                cx.notify();
+            })));
+        }
+        let mut screens = self.section("Shared screens", cx).child(note("The most a shared screen or window may be in this space. Cameras are always sent small, so this does not change them.", cx));
+        for (value, label, about) in screen {
+            screens = screens.child(choice_row(format!("screen-q-{value}"), label, about, now.screen_rows == value, cx).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(space) = this.settings_space() {
+                    let held = space.chat.lock().log.quality().screen_rows;
+                    if held != value {
+                        space.write(|c| c.set_screen_quality(value));
+                    }
+                }
+                cx.notify();
+            })));
+        }
+        div().w_full().flex().flex_col().gap(px(16.)).child(voices).child(screens).into_any_element()
     }
 
     // ---- Channels ----

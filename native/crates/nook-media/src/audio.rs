@@ -9,9 +9,12 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use ndarray::Array2;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use tokio::sync::broadcast;
+
+use crate::dsp::{Limiter, Resampler};
 
 pub const RATE: u32 = 48_000;
 /// 20ms at 48kHz.
@@ -25,23 +28,38 @@ const START_AFTER: usize = FRAME * 3;
 /// More waiting than this and the oldest goes: sound must not fall further and further behind.
 const MOST_WAITING: usize = FRAME * 12;
 
+/// What voices are sent at, unless the space asks for less: past this, nobody can tell Opus from
+/// the sound itself, for one channel.
+pub const VOICE_BITRATE: i32 = 128_000;
+
 /// Opus, from the C library turned into Rust.
-pub struct Encoder(*mut unsafe_libopus::OpusEncoder);
+pub struct Encoder(*mut unsafe_libopus::OpusEncoder, i32);
 unsafe impl Send for Encoder {}
 
 impl Encoder {
     pub fn new() -> Option<Self> {
         let mut err = 0;
-        let st = unsafe { unsafe_libopus::opus_encoder_create(RATE as i32, 1, unsafe_libopus::OPUS_APPLICATION_VOIP, &mut err) };
+        let st = unsafe { unsafe_libopus::opus_encoder_create(RATE as i32, 1, unsafe_libopus::OPUS_APPLICATION_AUDIO, &mut err) };
         if st.is_null() || err != 0 {
             return None;
         }
         unsafe {
-            unsafe_libopus::opus_encoder_ctl!(st, unsafe_libopus::OPUS_SET_BITRATE_REQUEST, 48_000i32);
-            unsafe_libopus::opus_encoder_ctl!(st, unsafe_libopus::OPUS_SET_INBAND_FEC_REQUEST, 1i32);
+            unsafe_libopus::opus_encoder_ctl!(st, unsafe_libopus::OPUS_SET_BITRATE_REQUEST, VOICE_BITRATE);
+            unsafe_libopus::opus_encoder_ctl!(st, unsafe_libopus::OPUS_SET_COMPLEXITY_REQUEST, 10i32);
+            // No spare copies of lost packets (in-band FEC): they hold Opus to its telephone codec
+            // below 8kHz, for a worse sound all the time. Told of losses, it leans less on the
+            // packet before, so one that is lost is guessed at better.
             unsafe_libopus::opus_encoder_ctl!(st, unsafe_libopus::OPUS_SET_PACKET_LOSS_PERC_REQUEST, 5i32);
         }
-        Some(Self(st))
+        Some(Self(st, VOICE_BITRATE))
+    }
+
+    /// Takes the space's limit as soon as it changes, in the middle of a call too.
+    fn keep_to(&mut self, bitrate: i32) {
+        if self.1 != bitrate {
+            self.1 = bitrate;
+            unsafe { unsafe_libopus::opus_encoder_ctl!(self.0, unsafe_libopus::OPUS_SET_BITRATE_REQUEST, bitrate) };
+        }
     }
 
     pub fn encode(&mut self, pcm: &[i16]) -> Option<Vec<u8>> {
@@ -100,40 +118,6 @@ fn rms(samples: &[f32]) -> f32 {
     (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
-/// Changes the rate of a stream of samples, a piece at a time, by straight lines between them.
-struct Resampler {
-    step: f64,
-    pos: f64,
-    last: f32,
-}
-
-impl Resampler {
-    fn new(from: u32, to: u32) -> Self {
-        Self { step: from as f64 / to as f64, pos: 0.0, last: 0.0 }
-    }
-
-    fn run(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        if (self.step - 1.0).abs() < 1e-9 {
-            out.extend_from_slice(input);
-            return;
-        }
-        // pos is measured from the sample before input[0] (self.last), at -1.
-        while self.pos < input.len() as f64 {
-            let i = self.pos.floor();
-            let frac = (self.pos - i) as f32;
-            let i = i as isize;
-            let a = if i < 0 { self.last } else { input[i as usize] };
-            let b = if i + 1 < 0 { self.last } else if ((i + 1) as usize) < input.len() { input[(i + 1) as usize] } else { a };
-            out.push(a + (b - a) * frac);
-            self.pos += self.step;
-        }
-        self.pos -= input.len() as f64;
-        if let Some(l) = input.last() {
-            self.last = *l;
-        }
-    }
-}
-
 struct Source {
     waiting: VecDeque<f32>,
     playing: bool,
@@ -156,43 +140,48 @@ impl Source {
 /// speakers play, so it can take that back out of the mic.
 struct Apm {
     proc: Option<sonora::AudioProcessing>,
+    /// Automatic gain, apart from the rest: it comes after the neural filter. Before it, it would
+    /// turn the keyboard up between words, and hand the filter a louder noise to take out.
+    gain: Option<sonora::AudioProcessing>,
     /// What the speakers play, brought to 48kHz and cut into 10ms.
     resampler: Resampler,
     render: Vec<f32>,
     scratch: Vec<f32>,
 }
 
-/// 10ms at 48kHz: what the audio processing and RNNoise take at a time.
+/// 10ms at 48kHz: what the audio processing and the neural filter take at a time.
 const TEN_MS: usize = 480;
 
 impl Apm {
     fn new(s: &MicSettings) -> Self {
-        let mut apm = Self { proc: None, resampler: Resampler::new(RATE, RATE), render: Vec::new(), scratch: vec![0.0; TEN_MS] };
+        let mut apm = Self { proc: None, gain: None, resampler: Resampler::new(RATE, RATE), render: Vec::new(), scratch: vec![0.0; TEN_MS] };
         apm.configure(s);
         apm
     }
 
     fn configure(&mut self, s: &MicSettings) {
         use sonora::config::{AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, NoiseSuppression};
-        if !(s.echo || s.denoise || s.auto_gain) {
-            self.proc = None;
-            return;
-        }
-        let config = sonora::Config {
-            high_pass_filter: Some(HighPassFilter::default()),
-            echo_canceller: s.echo.then(EchoCanceller::default),
-            noise_suppression: s.denoise.then(NoiseSuppression::default),
-            gain_controller2: s.auto_gain.then(|| GainController2 { adaptive_digital: Some(AdaptiveDigital::default()), ..Default::default() }),
-            ..Default::default()
-        };
-        match self.proc.as_mut() {
-            Some(p) => p.apply_config(config),
-            None => {
-                self.proc = Some(
-                    sonora::AudioProcessing::builder().config(config).capture_config(sonora::StreamConfig::new(RATE, 1)).render_config(sonora::StreamConfig::new(RATE, 1)).build(),
-                );
+        fn put(slot: &mut Option<sonora::AudioProcessing>, config: Option<sonora::Config>) {
+            match (slot.as_mut(), config) {
+                (_, None) => *slot = None,
+                (Some(p), Some(config)) => p.apply_config(config),
+                (None, Some(config)) => {
+                    *slot = Some(sonora::AudioProcessing::builder().config(config).capture_config(sonora::StreamConfig::new(RATE, 1)).render_config(sonora::StreamConfig::new(RATE, 1)).build());
+                }
             }
         }
+        // The neural filter takes out what the plain one does, and does it better on the sound as
+        // it was: one after the other only wears the voice down.
+        let denoise = s.denoise && !s.smart;
+        let cleaning = (s.echo || s.denoise || s.auto_gain || s.smart).then(|| sonora::Config {
+            high_pass_filter: Some(HighPassFilter::default()),
+            echo_canceller: s.echo.then(EchoCanceller::default),
+            noise_suppression: denoise.then(NoiseSuppression::default),
+            ..Default::default()
+        });
+        put(&mut self.proc, cleaning);
+        let gain = s.auto_gain.then(|| sonora::Config { gain_controller2: Some(GainController2 { adaptive_digital: Some(AdaptiveDigital::default()), ..Default::default() }), ..Default::default() });
+        put(&mut self.gain, gain);
     }
 
     fn set_out_rate(&mut self, out_rate: u32) {
@@ -227,31 +216,52 @@ impl Apm {
             let _ = proc.process_capture_f32(&[&src], &mut [chunk]);
         }
     }
+
+    /// Automatic gain, on the mic's 20ms once it is clean.
+    fn level(&mut self, frame: &mut [f32]) {
+        let Some(gain) = self.gain.as_mut() else { return };
+        for chunk in frame.chunks_exact_mut(TEN_MS) {
+            let src = chunk.to_vec();
+            let _ = gain.process_capture_f32(&[&src], &mut [chunk]);
+        }
+    }
 }
 
-/// RNNoise, which takes 10ms at a time, on samples the size of 16-bit ones.
+/// DeepFilterNet 3: a neural filter that keeps the voice and takes out the rest, keyboards and
+/// clicks too, and leaves the voice itself as it was. It takes 10ms at a time and adds 30ms.
 struct Smart {
-    state: Box<nnnoiseless::DenoiseState<'static>>,
-    buf_in: Vec<f32>,
-    buf_out: Vec<f32>,
+    net: deep_filter_rt::tract::DfTract,
+    noisy: Array2<f32>,
+    clean: Array2<f32>,
 }
 
 impl Smart {
-    fn new() -> Self {
-        Self { state: nnnoiseless::DenoiseState::new(), buf_in: vec![0.0; TEN_MS], buf_out: vec![0.0; TEN_MS] }
+    /// Reads the model, which takes about a tenth of a second: not for under a lock.
+    fn new() -> Option<Self> {
+        use deep_filter_rt::tract::{DfParams, DfTract, RuntimeParams};
+        // Its own limits cut the quiet ends of words to nothing, and let a click through under a
+        // loud voice. With these it works on all but what it is sure holds no voice (it answers from
+        // -15dB, only noise, to 35dB, only voice), and that goes to silence.
+        let params = RuntimeParams::default_with_ch(1).with_thresholds(-14.5, 35.0, 35.0);
+        match DfTract::new(DfParams::default(), &params) {
+            Ok(net) => Some(Self { net, noisy: Array2::zeros((1, TEN_MS)), clean: Array2::zeros((1, TEN_MS)) }),
+            Err(err) => {
+                log::warn!("the noise filter did not start: {err}");
+                None
+            }
+        }
     }
 
     fn run(&mut self, frame: &mut [f32]) {
-        for chunk in frame.chunks_mut(TEN_MS) {
-            if chunk.len() != TEN_MS {
-                continue;
+        for chunk in frame.chunks_exact_mut(TEN_MS) {
+            for (to, from) in self.noisy.iter_mut().zip(chunk.iter()) {
+                // The model logs a warning for each piece that touches full scale.
+                *to = from.clamp(-0.999, 0.999);
             }
-            for (to, from) in self.buf_in.iter_mut().zip(chunk.iter()) {
-                *to = *from * 32768.0;
-            }
-            self.state.process_frame(&mut self.buf_out, &self.buf_in);
-            for (to, from) in chunk.iter_mut().zip(self.buf_out.iter()) {
-                *to = *from / 32768.0;
+            if self.net.process(self.noisy.view(), self.clean.view_mut()).is_ok() {
+                for (to, from) in chunk.iter_mut().zip(self.clean.iter()) {
+                    *to = if from.is_finite() { *from } else { 0.0 };
+                }
             }
         }
     }
@@ -286,6 +296,19 @@ struct Mic {
     smart: Option<Smart>,
     eq: crate::dsp::Equalizer,
     changer: Option<crate::dsp::VoiceChanger>,
+    limiter: Limiter,
+    /// How far the gate is open, 0 to 1, where the last frame left it.
+    gate: f32,
+}
+
+/// Opens or shuts the gate over 5ms: at once, it clicks.
+fn gate(frame: &mut [f32], at: &mut f32, open: bool) {
+    let target = if open { 1.0 } else { 0.0 };
+    let step = 1.0 / (RATE as f32 * 0.005);
+    for s in frame.iter_mut() {
+        *at += (target - *at).clamp(-step, step);
+        *s *= *at;
+    }
 }
 
 /// The quietest and loudest the meter and the threshold show, in dBFS, as in the web app.
@@ -314,7 +337,7 @@ pub struct MicSettings {
     pub denoise: bool,
     /// Automatic gain: a quiet voice is brought up, a loud one down.
     pub auto_gain: bool,
-    /// The neural denoiser (RNNoise), on top of the noise suppression.
+    /// The neural filter (DeepFilterNet), in place of the noise suppression.
     pub smart: bool,
     /// The voice changer's effect, by id.
     pub voice: String,
@@ -377,8 +400,30 @@ pub fn mic_settings() -> MicSettings {
 
 /// Saves the sound settings and puts them to work at once, in a call or the mic test. A new
 /// microphone or speaker opens in place of the old one, and the calls carry on.
-pub fn set_mic_settings(next: MicSettings) {
+/// Err says why a device just picked did not open: the sound then stays on the one before.
+pub fn set_mic_settings(next: MicSettings) -> Result<(), String> {
     let before = mic_settings();
+    save_mic_settings(&next);
+    let Some(engine) = running() else { return Ok(()) };
+    engine.apply(&next);
+    if before.input == next.input && before.output == next.output {
+        return Ok(());
+    }
+    engine.reopen().map_err(|err| {
+        log::warn!("sound: {err}");
+        // What worked before goes on: a call must not go silent over a device that will not open.
+        save_mic_settings(&MicSettings { input: before.input, output: before.output, ..mic_settings() });
+        match engine.reopen() {
+            Ok(()) => format!("{err} Nook went back to the one before."),
+            Err(again) => {
+                log::warn!("sound: {again}");
+                err
+            }
+        }
+    })
+}
+
+fn save_mic_settings(next: &MicSettings) {
     *SETTINGS.lock() = Some(next.clone());
     let store = nook_core::store::store();
     // Keep what the web app keeps here too (its filters, its voice changer).
@@ -399,18 +444,21 @@ pub fn set_mic_settings(next: MicSettings) {
     saved.insert("voice".into(), next.voice.clone().into());
     saved.insert("eq".into(), crate::dsp::gains_json(&next.eq));
     store.set_json(SETTINGS_KEY, &serde_json::Value::Object(saved));
-    if let Some(engine) = running() {
-        engine.apply(&next);
-        if before.input != next.input || before.output != next.output {
-            if let Err(err) = engine.reopen() {
-                log::warn!("sound: {err}");
-            }
-        }
-    }
+}
+
+/// Runs something that touches the sound devices on a thread of its own. The sound library marks
+/// the thread it is on for good, and Windows lends the app's worker threads out again: one marked
+/// so makes opening a device fail later, with "Cannot change thread mode after it is set".
+fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    std::thread::Builder::new().name("nook-devices".into()).spawn(work).ok()?.join().ok()
 }
 
 /// The microphones and the speakers there are, by name.
 pub fn devices() -> (Vec<String>, Vec<String>) {
+    apart(list_devices).unwrap_or_default()
+}
+
+fn list_devices() -> (Vec<String>, Vec<String>) {
     let host = cpal::default_host();
     let names = |list: Option<Vec<cpal::Device>>| -> Vec<String> {
         let mut out: Vec<String> = list.unwrap_or_default().iter().map(|d| d.to_string()).filter(|n| !n.is_empty()).collect();
@@ -424,7 +472,10 @@ pub fn devices() -> (Vec<String>, Vec<String>) {
 
 /// The names of the system's own microphone and speakers.
 pub fn system_devices() -> (String, String) {
-    let host = cpal::default_host();
+    apart(|| system_names(&cpal::default_host())).unwrap_or_default()
+}
+
+fn system_names(host: &cpal::Host) -> (String, String) {
     (host.default_input_device().map(|d| d.to_string()).unwrap_or_default(), host.default_output_device().map(|d| d.to_string()).unwrap_or_default())
 }
 
@@ -505,6 +556,17 @@ pub(crate) fn pick(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::D
     }
 }
 
+/// The system's own device as `pick` gives it follows the system when another is chosen there, but
+/// opens by way of Windows' shared worker threads, which can refuse. This is the same device opened
+/// straight.
+fn pick_straight(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Device> {
+    if !name.is_empty() {
+        return pick(host, name, input);
+    }
+    let (own_in, own_out) = system_names(host);
+    pick(host, if input { &own_in } else { &own_out }, input)
+}
+
 impl Engine {
     fn open() -> Result<Self, String> {
         let (frames, _) = broadcast::channel(64);
@@ -522,9 +584,11 @@ impl Engine {
             level_db: QUIET_DB,
             open_at: None,
             echo_back: false,
-            smart: settings.smart.then(Smart::new),
+            smart: if settings.smart { Smart::new() } else { None },
             eq: crate::dsp::Equalizer::new(settings.eq),
             changer: crate::dsp::VoiceChanger::new(&settings.voice),
+            limiter: Limiter::new(),
+            gate: 0.0,
         }));
         let apm = Arc::new(Mutex::new(Apm::new(&settings)));
         let engine = Self { mixer, mic, apm, frames, streams: Mutex::new(Arc::new(AtomicBool::new(true))) };
@@ -534,15 +598,17 @@ impl Engine {
 
     /// Puts the settings to work: the volumes and the gate.
     fn apply(&self, s: &MicSettings) {
+        // Before the lock: reading the model would hold up the mic.
+        let fresh = if s.smart && self.mic.lock().smart.is_none() { Smart::new() } else { None };
         {
             let mut mic = self.mic.lock();
             mic.gain = s.input_volume;
             mic.always_open = s.auto_sensitivity;
             mic.threshold = s.threshold;
-            match (s.smart, mic.smart.is_some()) {
-                (true, false) => mic.smart = Some(Smart::new()),
-                (false, true) => mic.smart = None,
-                _ => {}
+            if !s.smart {
+                mic.smart = None;
+            } else if fresh.is_some() {
+                mic.smart = fresh;
             }
             mic.eq.set(s.eq);
             if mic.changer.as_ref().map(|c| c.id()).unwrap_or("off") != crate::dsp::clean_voice(&s.voice) {
@@ -556,6 +622,13 @@ impl Engine {
     /// Opens the chosen microphone and speakers, letting go of any open before.
     pub fn reopen(&self) -> Result<(), String> {
         self.streams.lock().store(true, Ordering::SeqCst);
+        self.open_streams(pick).or_else(|err| {
+            log::warn!("sound: {err} Trying again.");
+            self.open_streams(pick_straight)
+        })
+    }
+
+    fn open_streams(&self, pick: fn(&cpal::Host, &str, bool) -> Option<cpal::Device>) -> Result<(), String> {
         let stop = Arc::new(AtomicBool::new(false));
         let settings = mic_settings();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -610,12 +683,14 @@ impl Engine {
                             if tone {
                                 frame.iter_mut().enumerate().for_each(|(i, s)| *s = (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / RATE as f32).sin() * 0.3);
                             } else {
-                                // As the web app: the driver's cleaning, then RNNoise, then the
-                                // equalizer, the input volume and the voice changer; the gate last.
+                                // The echo first, then the neural filter, and only then automatic
+                                // gain, so it brings up a voice and not the room. Then the equalizer,
+                                // the input volume and the voice changer; the gate last.
                                 apm_in.lock().capture(&mut frame);
                                 if let Some(smart) = mic.smart.as_mut() {
                                     smart.run(&mut frame);
                                 }
+                                apm_in.lock().level(&mut frame);
                                 mic.eq.run(&mut frame);
                             }
                             let gain = mic.gain;
@@ -634,14 +709,14 @@ impl Engine {
                                 mic.open_at = Some(Instant::now());
                             }
                             let open = mic.always_open || mic.open_at.is_some_and(|at| at.elapsed() < GATE_HOLD);
-                            let pcm: Vec<i16> = if mic.muted || !open {
-                                vec![0; FRAME]
-                            } else {
-                                if level > TALK_LEVEL {
-                                    mic.loud_at = Some(Instant::now());
-                                }
-                                frame.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
-                            };
+                            let open = open && !mic.muted;
+                            if open && level > TALK_LEVEL {
+                                mic.loud_at = Some(Instant::now());
+                            }
+                            let Mic { limiter, gate: at, .. } = &mut *mic;
+                            limiter.run(&mut frame);
+                            gate(&mut frame, at, open);
+                            let pcm: Vec<i16> = frame.iter().map(|s| (s * 32767.0).round() as i16).collect();
                             if mic.echo_back {
                                 let mut m = mixer_echo.lock();
                                 if let Some(source) = m.sources.get_mut(ECHO) {
@@ -652,8 +727,9 @@ impl Engine {
                                     while source.waiting.len() > MOST_WAITING {
                                         source.waiting.pop_front();
                                     }
-                                                                    }
+                                }
                             }
+                            mic.encoder.keep_to(crate::limits::voice_bitrate());
                             if let Some(packet) = mic.encoder.encode(&pcm) {
                                 let _ = frames_in.send(Bytes::from(packet));
                             }
@@ -684,6 +760,7 @@ impl Engine {
 
                     let mixer_out = mixer.clone();
                     let mut mixed: Vec<f32> = Vec::new();
+                    let mut limiter = Limiter::new();
                     let mut fill = move |frames: usize| -> Vec<f32> {
                         mixed.clear();
                         mixed.resize(frames, 0.0);
@@ -712,9 +789,7 @@ impl Engine {
                             }
                         }
                         drop(mixer);
-                        for s in mixed.iter_mut() {
-                            *s = s.clamp(-1.0, 1.0);
-                        }
+                        limiter.run(&mut mixed);
                         apm_out.lock().played(&mixed);
                         mixed.clone()
                     };
@@ -894,7 +969,7 @@ mod tests {
         let settings = MicSettings::default();
         let mut apm = Apm::new(&settings);
         apm.set_out_rate(44_100);
-        let mut smart = Smart::new();
+        let mut smart = Smart::new().expect("the filter's model reads");
         let started = Instant::now();
         let frames = 100; // two seconds of sound
         for n in 0..frames {
@@ -903,6 +978,7 @@ mod tests {
             let mut frame: Vec<f32> = (0..FRAME).map(|i| ((n * FRAME + i) as f32 * 0.05).sin() * 0.1 + (rand::random::<f32>() - 0.5) * 0.02).collect();
             apm.capture(&mut frame);
             smart.run(&mut frame);
+            apm.level(&mut frame);
             assert!(frame.iter().all(|s| s.is_finite()));
         }
         let each = started.elapsed() / frames as u32;
@@ -923,13 +999,65 @@ mod tests {
         }
     }
 
+    /// Sharp clicks of noise, a few each second, as keys make.
+    fn typing(seconds: usize) -> Vec<f32> {
+        let mut seed = 7u32;
+        (0..seconds * RATE as usize)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let noise = (seed >> 8) as f32 / 8_388_608.0 - 1.0;
+                let since = (i % 6_700) as f32 / RATE as f32;
+                noise * 0.3 * (-since * 250.0).exp() + noise * 0.0005
+            })
+            .collect()
+    }
+
+    /// A keyboard goes, even with automatic gain on, which brings up whatever the filter leaves.
+    /// These even clicks of plain noise are harder than a real keyboard, which goes to silence.
     #[test]
-    fn resamples_to_the_right_length() {
-        let mut r = Resampler::new(44_100, 48_000);
-        let mut out = Vec::new();
-        for _ in 0..100 {
-            r.run(&vec![0.5; 441], &mut out);
+    fn typing_is_taken_out() {
+        let settings = MicSettings::default();
+        let mut apm = Apm::new(&settings);
+        let mut smart = Smart::new().unwrap();
+        let heard = typing(6);
+        let mut sent = Vec::new();
+        for frame in heard.chunks_exact(FRAME) {
+            let mut frame = frame.to_vec();
+            apm.capture(&mut frame);
+            smart.run(&mut frame);
+            apm.level(&mut frame);
+            sent.extend(frame);
         }
-        assert!((out.len() as i64 - 48_000).abs() < 3, "{}", out.len());
+        let from = RATE as usize * 2;
+        let (before, after) = (rms(&heard[from..]), rms(&sent[from..]));
+        assert!(after < before * 0.0316, "{before} in, {after} out: less than 30dB taken out");
+    }
+
+    /// The whole range of hearing goes out, in Opus's music codec: the first byte of a packet says.
+    #[test]
+    fn opus_sends_the_whole_range() {
+        let mut enc = Encoder::new().unwrap();
+        let mut bytes = 0;
+        for n in 0..100 {
+            let pcm: Vec<i16> = (0..FRAME).map(|i| ((((n * FRAME + i) as f32 * 0.03).sin() * 6000.0) + (rand::random::<f32>() - 0.5) * 3000.0) as i16).collect();
+            let packet = enc.encode(&pcm).unwrap();
+            let config = packet[0] >> 3;
+            assert!((28..=31).contains(&config), "config {config} is not full band CELT");
+            bytes += packet.len();
+        }
+        assert!(bytes * 8 / 2 > 100_000, "{} bits a second", bytes * 8 / 2);
+    }
+
+    #[test]
+    fn the_gate_does_not_click() {
+        let mut at = 0.0;
+        let mut frame = vec![1.0; FRAME];
+        gate(&mut frame, &mut at, true);
+        assert!(frame.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01));
+        assert_eq!(at, 1.0);
+        let mut frame = vec![1.0; FRAME];
+        gate(&mut frame, &mut at, false);
+        assert_eq!(frame[FRAME - 1], 0.0);
+        assert_eq!(at, 0.0);
     }
 }

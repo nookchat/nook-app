@@ -885,6 +885,32 @@ impl NookApp {
         .detach();
     }
 
+    /// Puts something from the web in the Downloads folder, and shows it there.
+    pub fn save_download(&mut self, name: String, coming: tokio::task::JoinHandle<Result<Vec<u8>, String>>, cx: &mut Context<Self>) {
+        self.say(format!("Saving {name}…"), cx);
+        cx.spawn(async move |this, cx| {
+            let saved = coming.await.map_err(|e| e.to_string()).and_then(|r| r).and_then(|bytes| {
+                let mut name = safe_name(&name);
+                // Some addresses do not end in a kind of file: the picture itself says what it is.
+                if std::path::Path::new(&name).extension().is_none() {
+                    if let Some(kind) = image::guess_format(&bytes).ok().and_then(|f| f.extensions_str().first().copied()) {
+                        name = format!("{name}.{kind}");
+                    }
+                }
+                let path = unused_path(&dirs::download_dir().unwrap_or_else(std::env::temp_dir), &name);
+                std::fs::write(&path, bytes).map(|_| path).map_err(|e| e.to_string())
+            });
+            let _ = this.update(cx, |this, cx| match saved {
+                Ok(path) => {
+                    this.say(format!("Saved to {}", path.display()), cx);
+                    cx.reveal_path(&path);
+                }
+                Err(why) => this.say(format!("Could not save it: {why}"), cx),
+            });
+        })
+        .detach();
+    }
+
     pub fn react(&mut self, target: &str, emoji: &str, on: bool, cx: &mut Context<Self>) {
         let Some(space) = self.space() else { return };
         space.write(|c| c.react(target, emoji, on));

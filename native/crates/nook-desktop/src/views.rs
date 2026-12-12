@@ -118,6 +118,7 @@ impl NookApp {
         let home_group = SharedString::from("bar-home");
         let mut bar = div()
             .id("space-bar")
+            .track_scroll(&self.scroll("space-bar"))
             .flex()
             .flex_col()
             .items_center()
@@ -215,10 +216,10 @@ impl NookApp {
             }
             None => self.render_home_page(spaces.clone(), window, cx).into_any_element(),
         };
-        div().flex().flex_1().h_full().min_w_0().child(self.render_home_rail(spaces, cx)).child(div().flex().flex_1().min_w_0().h_full().bg(t.surface_0).child(main))
+        div().flex().flex_1().h_full().min_w_0().child(self.render_home_rail(spaces, window, cx)).child(div().flex().flex_1().min_w_0().h_full().bg(t.surface_0).child(main))
     }
 
-    fn render_home_rail(&mut self, spaces: Vec<Arc<Space>>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_home_rail(&mut self, spaces: Vec<Arc<Space>>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mut rows: Vec<(f64, AnyElement)> = Vec::new();
         let open = self.home_dm.clone();
@@ -254,7 +255,7 @@ impl NookApp {
         }
         rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let empty = rows.is_empty();
-        let mut list = div().id("home-directs").flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.)).child(self.rail_heading("Direct messages", None, cx));
+        let mut list = div().id("home-directs").track_scroll(&self.scroll("home-directs")).flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.)).child(self.rail_heading("Direct messages", None, cx));
         if empty {
             list = list.child(div().px(px(10.)).py(px(8.)).text_size(px(13.)).text_color(t.text_muted).child(if registry::listed() { "No messages yet." } else { "Loading…" }));
         }
@@ -287,7 +288,7 @@ impl NookApp {
                     })),
             )
             .child(list)
-            .children(self.render_voice_panel(cx))
+            .children(self.render_voice_panel(window, cx))
             .child(self.render_me_panel(any.as_ref(), cx))
     }
 
@@ -417,7 +418,7 @@ impl NookApp {
             );
         }
 
-        div().id("home").flex_1().h_full().overflow_y_scroll().child(
+        div().id("home").track_scroll(&self.scroll("home")).flex_1().h_full().overflow_y_scroll().child(
             div()
                 .w_full()
                 .max_w(px(1040.))
@@ -461,7 +462,7 @@ impl NookApp {
             .flex_1()
             .h_full()
             .min_w_0()
-            .child(self.render_rail(&space, &channel, cx))
+            .child(self.render_rail(&space, &channel, window, cx))
             .child({
                 let stage = self.render_stage(&space, window, cx);
                 let cameras = self.render_cameras(&space, window, cx);
@@ -481,7 +482,7 @@ impl NookApp {
             })
     }
 
-    fn render_rail(&mut self, space: &Arc<Space>, channel: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_rail(&mut self, space: &Arc<Space>, channel: &str, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let marks = space.note().and_then(|n| n.read).unwrap_or_default();
         let (name, text, voice, directs, unread, may_make, avatars, me_key, notes, auth) = {
@@ -516,7 +517,7 @@ impl NookApp {
             list.push((me_key.clone(), me::display_name(), space.self_id.clone()));
         }
 
-        let mut rail = div().id("channels").flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
+        let mut rail = div().id("channels").track_scroll(&self.scroll("channels")).flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
         rail = rail.child(self.rail_heading("Text", may_make.then_some(false), cx));
         for c in text {
             let picked = c.name == channel && self.note_in(space).is_none();
@@ -770,7 +771,7 @@ impl NookApp {
                 d.child(div().px(px(16.)).pb(px(4.)).text_size(px(12.)).text_color(t.warn()).child(if syncing { "Catching up…".to_string() } else { format!("{status:?}…") }))
             })
             .child(rail)
-            .children(self.render_voice_panel(cx))
+            .children(self.render_voice_panel(window, cx))
             .child(self.render_me_panel(Some(space), cx))
             .when(self.space_menu, |d| d.child(self.render_space_menu(may_make, cx)))
     }
@@ -830,11 +831,11 @@ impl NookApp {
                                     .when(!my_status.is_empty(), |d| d.child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(my_status))),
                             ),
                     )
-                    .child(icon_button("settings", "cog", 19., cx).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx))))
+                    .child(icon_button("settings", "cog", 19., cx).tooltip(crate::emoji::gpui_tooltip("Your settings")).on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Settings, window, cx))))
     }
 
     /// While in voice: where, how the calls are going, and the buttons for it.
-    fn render_voice_panel(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_voice_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
         let (room, channel) = nook_media::voice::in_voice()?;
         let voice = nook_media::voice::voice_of(&room)?;
@@ -912,7 +913,11 @@ impl NookApp {
                             let camera_space = space.clone();
                             tool("v-camera", if filming { "video" } else { "video-off" }, false, filming).on_click(cx.listener(move |this, _, _, cx| this.toggle_camera(camera_space.clone(), cx)))
                         })
-                        .child(tool("v-music", "music", false, false).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Board, window, cx))))
+                        .child({
+                            let open = self.sound_menu;
+                            let menu = self.render_sound_menu(&space, window, cx);
+                            tool("v-music", "music", false, false).relative().when(open, |d| d.bg(t.accent_soft)).children(menu).on_click(cx.listener(|this, _, _, cx| this.toggle_sound_menu(cx)))
+                        })
                         .child({
                             let sharing = voice.screens.sharing();
                             let share_space = space.clone();
@@ -965,25 +970,13 @@ impl NookApp {
                 this.space_menu = false;
                 this.open_dialog(Dialog::Invite, window, cx);
             })))
-            .child(item("menu-board", "music", "Soundboard", false).on_click(cx.listener(|this, _, window, cx| {
-                this.space_menu = false;
-                this.open_side(crate::side::Side::Board, window, cx);
-            })))
-            .child(item("menu-text", "hash", "Make a text channel", false).on_click(cx.listener(|this, _, window, cx| {
-                this.space_menu = false;
-                this.open_dialog(Dialog::NewChannel { voice: false }, window, cx);
-            })))
             .when(may_keep_space, |d| {
                 d.child(item("menu-space-settings", "settings", "Space settings", false).on_click(cx.listener(|this, _, window, cx| {
                     this.space_menu = false;
                     this.open_space_settings(None, None, window, cx);
                 })))
             })
-            .child(item("menu-settings", "cog", "Your settings", false).on_click(cx.listener(|this, _, window, cx| {
-                this.space_menu = false;
-                this.open_dialog(Dialog::Settings, window, cx);
-            })))
-            .child(item("menu-leave", "leave", "Leave", true).on_click(cx.listener(|this, _, window, cx| {
+            .child(item("menu-leave", "leave", "Leave the space", true).on_click(cx.listener(|this, _, window, cx| {
                 this.space_menu = false;
                 this.open_dialog(Dialog::LeaveSpace, window, cx);
             })))
@@ -1085,7 +1078,7 @@ impl NookApp {
             }
         };
         groups.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| title_of(&a.0).cmp(&title_of(&b.0))));
-        let mut list = div().id("members").flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
+        let mut list = div().id("members").track_scroll(&self.scroll("members")).flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
         for (id, _, mut keys) in groups {
             keys.sort_by(|a, b| (*b == me_key).cmp(&(*a == me_key)).then_with(|| auth.level_of(b).rank.partial_cmp(&auth.level_of(a).rank).unwrap_or(std::cmp::Ordering::Equal)).then_with(|| name_of(a).to_lowercase().cmp(&name_of(b).to_lowercase())));
             list = list.child(
@@ -1307,7 +1300,10 @@ impl NookApp {
                 "Your account goes from this computer, your other devices and your servers: your list of spaces and your settings. Your name in every space becomes Deleted user. Messages you sent stay where people can read them. It cannot be undone, and a backup file of it stops working.".into(),
                 Some(if self.deleting_account { "Deleting…" } else { "Delete account" }),
             ),
-            Dialog::LeaveSpace => ("Leave this space?".into(), "It goes from your list on every device. You can come back with its link.".into(), Some("Leave")),
+            Dialog::LeaveSpace => {
+                let name = self.space().map(|s| s.chat.lock().log.space_name()).filter(|n| !n.is_empty()).unwrap_or_else(|| "this space".into());
+                (format!("Are you sure you want to leave {name}?"), "It goes from your list on every device. To come back, you need its invite link.".into(), Some("Yes, leave"))
+            }
             Dialog::Profile(_) => (String::new(), String::new(), None),
             Dialog::NewNote => ("New note".into(), "What should the note be called?".into(), Some("Make it")),
             Dialog::Poll => ("Ask a poll".into(), String::new(), Some("Ask")),

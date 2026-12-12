@@ -31,22 +31,7 @@ pub fn decode(file_id: &str, bytes: &[u8]) -> Option<Arc<Vec<f32>>> {
     let frames = samples.len() / channels.max(1);
     let most = (MOST_SECONDS * rate as f32) as usize;
     let mono: Vec<f32> = (0..frames.min(most)).map(|f| samples[f * channels..(f + 1) * channels].iter().sum::<f32>() / channels as f32).collect();
-    let mut out = if rate == RATE {
-        mono
-    } else {
-        let step = rate as f64 / RATE as f64;
-        let n = (mono.len() as f64 / step) as usize;
-        (0..n)
-            .map(|i| {
-                let at = i as f64 * step;
-                let a = at.floor() as usize;
-                let frac = (at - a as f64) as f32;
-                let x = mono.get(a).copied().unwrap_or(0.0);
-                let y = mono.get(a + 1).copied().unwrap_or(x);
-                x + (y - x) * frac
-            })
-            .collect()
-    };
+    let mut out = crate::dsp::resample(&mono, rate, RATE);
     level(&mut out);
     // A short fade at the end, so a cut does not click.
     let fade = (RATE as usize / 100).min(out.len());
@@ -74,23 +59,7 @@ pub fn decode_up_to(bytes: &[u8], most: f32) -> Option<Vec<f32>> {
     let (rate, channels, samples) = read_sound(bytes, most)?;
     let frames = samples.len() / channels.max(1);
     let mono: Vec<f32> = (0..frames).map(|f| samples[f * channels..(f + 1) * channels].iter().sum::<f32>() / channels as f32).collect();
-    if rate == RATE {
-        return Some(mono);
-    }
-    let step = rate as f64 / RATE as f64;
-    let n = (mono.len() as f64 / step) as usize;
-    Some(
-        (0..n)
-            .map(|i| {
-                let at = i as f64 * step;
-                let a = at.floor() as usize;
-                let frac = (at - a as f64) as f32;
-                let x = mono.get(a).copied().unwrap_or(0.0);
-                let y = mono.get(a + 1).copied().unwrap_or(x);
-                x + (y - x) * frac
-            })
-            .collect(),
-    )
+    Some(crate::dsp::resample(&mono, rate, RATE))
 }
 
 fn level(samples: &mut [f32]) {
@@ -315,18 +284,11 @@ pub fn play_here(id: &str, clip: &Arc<Vec<f32>>) {
         let Some(device) = audio::pick(&host, &audio::mic_settings().output, false) else { return };
         let Ok(cfg) = device.default_output_config() else { return };
         let channels = cfg.channels() as usize;
-        let step = RATE as f64 / cfg.sample_rate() as f64;
+        let clip = crate::dsp::resample(&clip, RATE, cfg.sample_rate());
         let at = Arc::new(AtomicUsize::new(0));
-        let total = (clip.len() as f64 / step) as usize;
-        let (c2, a2) = (clip.clone(), at.clone());
-        let sample = move |i: usize| -> f32 {
-            let pos = i as f64 * step;
-            let a = pos.floor() as usize;
-            let frac = (pos - a as f64) as f32;
-            let x = c2.get(a).copied().unwrap_or(0.0);
-            let y = c2.get(a + 1).copied().unwrap_or(x);
-            x + (y - x) * frac
-        };
+        let total = clip.len();
+        let a2 = at.clone();
+        let sample = move |i: usize| -> f32 { clip.get(i).copied().unwrap_or(0.0) };
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => device.build_output_stream::<f32, _, _>(
                 cfg.config(),

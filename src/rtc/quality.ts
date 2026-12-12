@@ -17,6 +17,8 @@ interface QualityInput {
   height: number
   fps: number
   bitrateScale: number
+  /** The rows the space allows, or 0 for no limit but 1080. */
+  mostRows?: number
 }
 
 /** No stream goes out bigger than 1080p: its long side at most 1920, its short side at most 1080. */
@@ -29,10 +31,11 @@ export function capHeight(height: number): number {
 }
 
 /** How much a picture of this size is made smaller to fit in 1080p, or 1 when it fits already. */
-export function fitScale(width: number, height: number): number {
+export function fitScale(width: number, height: number, mostRows = 0): number {
   const long = Math.max(width, height)
   const short = Math.min(width, height)
-  return Math.max(1, long / MOST_LONG, short / MOST_SHORT)
+  const rows = mostRows > 0 ? Math.min(mostRows, MOST_SHORT) : MOST_SHORT
+  return Math.max(1, long / ((MOST_LONG * rows) / MOST_SHORT), short / rows)
 }
 
 export type PresetId = 'docs' | 'slides' | 'video' | 'game' | 'detail' | 'light' | 'custom'
@@ -139,7 +142,7 @@ function idealBitrateKbps(mode: Mode, width: number, height: number, bitrateScal
 export function planFor(input: QualityInput): QualityPlan {
   const { mode, budgetKbps, viewerCount, width, height, fps, bitrateScale } = input
   // A display past 1080p, or a capture the browser would not make smaller, is made smaller here.
-  const fit = fitScale(width, height)
+  const fit = fitScale(width, height, input.mostRows)
   const ideal = idealBitrateKbps(mode, width / fit, height / fit, bitrateScale, fps)
   const share = Math.floor(budgetKbps / Math.max(1, viewerCount))
   const maxBitrateKbps = Math.max(READABLE_FLOOR_KBPS, Math.min(ideal, share))

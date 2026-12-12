@@ -86,6 +86,131 @@ impl Biquad {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The rate and the loudest.
+
+/// Changes the rate of a stream of samples, a piece at a time, with a windowed sinc: what the new
+/// rate cannot hold is filtered out first, where straight lines between samples would fold it back
+/// as a harsh hiss and dull the top of a voice.
+pub struct Resampler {
+    step: f64,
+    /// Where the next sample is read from, in `held`.
+    pos: f64,
+    held: Vec<f32>,
+    /// How many samples each side of it count.
+    half: usize,
+    /// One side of the filter, `PHASES` points to a sample.
+    table: Vec<f32>,
+}
+
+const PHASES: usize = 256;
+
+impl Resampler {
+    pub fn new(from: u32, to: u32) -> Self {
+        let step = from.max(1) as f64 / to.max(1) as f64;
+        if from == to {
+            return Self { step: 1.0, pos: 0.0, held: Vec::new(), half: 0, table: Vec::new() };
+        }
+        // Just under half of the lower rate.
+        let cut = 0.94 * (1.0 / step).min(1.0);
+        let half = (32.0 / cut).ceil() as usize;
+        let bessel = |x: f64| {
+            let (mut sum, mut term) = (1.0, 1.0);
+            for k in 1..30 {
+                term *= (x / (2.0 * k as f64)).powi(2);
+                sum += term;
+            }
+            sum
+        };
+        let beta = 8.0;
+        let table = (0..=half * PHASES + 1)
+            .map(|i| {
+                let t = i as f64 / PHASES as f64;
+                let across = t / half as f64;
+                if across >= 1.0 {
+                    return 0.0;
+                }
+                let x = std::f64::consts::PI * cut * t;
+                let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
+                (cut * sinc * bessel(beta * (1.0 - across * across).sqrt()) / bessel(beta)) as f32
+            })
+            .collect();
+        Self { step, pos: half as f64, held: vec![0.0; half], half, table }
+    }
+
+    pub fn run(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        if self.half == 0 {
+            out.extend_from_slice(input);
+            return;
+        }
+        self.held.extend_from_slice(input);
+        let at = |t: f64| {
+            let t = t * PHASES as f64;
+            let i = t as usize;
+            let (a, b) = (self.table[i], self.table[i + 1]);
+            a + (b - a) * (t - i as f64) as f32
+        };
+        while (self.pos as usize) + self.half < self.held.len() {
+            let middle = self.pos as usize;
+            let frac = self.pos - middle as f64;
+            let mut sum = 0.0;
+            for k in 0..self.half {
+                sum += self.held[middle - k] * at(k as f64 + frac);
+                sum += self.held[middle + 1 + k] * at(k as f64 + 1.0 - frac);
+            }
+            out.push(sum);
+            self.pos += self.step;
+        }
+        let done = (self.pos as usize + 1).saturating_sub(self.half).min(self.held.len());
+        self.held.drain(..done);
+        self.pos -= done as f64;
+    }
+
+    /// The last of it, once no more comes.
+    pub fn finish(&mut self, out: &mut Vec<f32>) {
+        self.run(&vec![0.0; self.half], out);
+    }
+}
+
+/// A whole sound at a new rate.
+pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || from == 0 {
+        return samples.to_vec();
+    }
+    let mut by = Resampler::new(from, to);
+    let mut out = Vec::with_capacity((samples.len() as f64 * to as f64 / from as f64) as usize + 64);
+    by.run(samples, &mut out);
+    by.finish(&mut out);
+    out
+}
+
+/// Turns down what would go past full scale, and lets go slowly: cut off there, loud talking
+/// crackles.
+pub struct Limiter {
+    gain: f32,
+}
+
+impl Limiter {
+    const MOST: f32 = 0.97;
+
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self { gain: 1.0 }
+    }
+
+    pub fn run(&mut self, frame: &mut [f32]) {
+        for s in frame.iter_mut() {
+            // Back to full over about a tenth of a second.
+            self.gain += (1.0 - self.gain) / (SR * 0.1);
+            let loud = s.abs();
+            if loud * self.gain > Self::MOST {
+                self.gain = Self::MOST / loud;
+            }
+            *s *= self.gain;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The equalizer.
 
 /// The bands, as a person sees them: the middle of each, and its name.
@@ -530,6 +655,50 @@ mod tests {
             assert!(level > 0.01, "{id} is silent");
             assert!(s.iter().all(|x| x.is_finite() && x.abs() <= 1.), "{id} went out of range");
         }
+    }
+
+    fn resampled(s: &[f32], from: u32, to: u32, piece: usize) -> Vec<f32> {
+        let mut r = Resampler::new(from, to);
+        let mut out = Vec::new();
+        s.chunks(piece).for_each(|c| r.run(c, &mut out));
+        r.finish(&mut out);
+        out
+    }
+
+    fn at_rate(freq: f32, rate: u32) -> Vec<f32> {
+        (0..rate).map(|i| (2. * std::f64::consts::PI * freq as f64 * i as f64 / rate as f64).sin() as f32 * 0.5).collect()
+    }
+
+    #[test]
+    fn a_new_rate_keeps_the_sound_and_its_length() {
+        for (from, to) in [(44_100, 48_000), (48_000, 44_100), (16_000, 48_000), (192_000, 48_000), (96_000, 48_000)] {
+            for freq in [200., 6_000.] {
+                let out = resampled(&at_rate(freq, from), from, to, 441);
+                assert!((out.len() as i64 - to as i64).abs() < 3, "{from} to {to}: {}", out.len());
+                let want = at_rate(freq, to);
+                let off: Vec<f32> = out.iter().zip(&want).map(|(a, b)| a - b).collect();
+                let mid = 1000..to as usize - 1000;
+                assert!(rms(&off[mid.clone()]) < 0.001, "{from} to {to} at {freq}: off by {}", rms(&off[mid]));
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_lower_rate_cannot_hold_goes() {
+        // 30kHz, which straight lines between samples would turn into a loud 18kHz.
+        let out = resampled(&at_rate(30_000., 192_000), 192_000, 48_000, 1920);
+        assert!(rms(&out[1000..47_000]) < 0.0005, "{}", rms(&out[1000..47_000]));
+    }
+
+    #[test]
+    fn too_loud_is_turned_down_and_the_rest_left() {
+        let mut loud: Vec<f32> = tone(300., 48_000).iter().map(|s| s * 4.).collect();
+        Limiter::new().run(&mut loud);
+        assert!(loud.iter().all(|s| s.abs() <= 0.971));
+        let mut fine = tone(300., 48_000);
+        let before = fine.clone();
+        Limiter::new().run(&mut fine);
+        assert_eq!(fine, before);
     }
 
     #[test]

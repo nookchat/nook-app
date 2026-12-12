@@ -269,7 +269,7 @@ impl Space {
             let mut chat = self.chat.lock();
             let out = change(&mut chat);
             let events: Vec<LogEvent> = std::mem::take(&mut chat.outbox);
-            let voice_too = events.iter().any(|e| matches!(e.kind.as_str(), "channel" | "role" | "level"));
+            let voice_too = events.iter().any(|e| matches!(e.kind.as_str(), "channel" | "role" | "level" | "space"));
             (out, events, voice_too)
         };
         if !events.is_empty() {
@@ -947,7 +947,7 @@ impl ChannelEvents for Space {
         }
         self.keys_changed();
         let kinds: HashSet<&str> = fresh.iter().map(|e| e.kind.as_str()).collect();
-        if kinds.contains("channel") || kinds.contains("role") || kinds.contains("level") {
+        if ["channel", "role", "level", "space"].iter().any(|k| kinds.contains(k)) {
             let taken = self.voice.lock().clone();
             if let Some(voice) = taken {
                 voice.recheck_talk();

@@ -116,6 +116,14 @@ pub struct NookApp {
     pub open_board: Option<crate::whiteboard::OpenBoard>,
     /// Adding to the soundboard and keeping it, and where its waves were last drawn.
     pub board: crate::sound_maker::Board,
+    /// The soundboard is open above its button. And when it last closed, so the press on the
+    /// button that closed it does not open it again.
+    pub sound_menu: bool,
+    pub sound_menu_closed: Option<std::time::Instant>,
+    /// The most a video in the viewer is wide: what the screen can show.
+    pub viewer_width: u32,
+    /// Where each list is scrolled to, kept while it is not drawn.
+    pub scrolls: HashMap<&'static str, gpui::ScrollHandle>,
     /// Where the status menu opened, while it is open.
     pub status_menu: Option<gpui::Point<gpui::Pixels>>,
     pub space_settings: Option<crate::space_settings::SpaceSettings>,
@@ -444,18 +452,17 @@ impl NookApp {
             }
         });
 
-        // A new frame of a video: drawn at once, but never more than once a frame.
+        // A new frame of a video: drawn with the window's next one. Waiting here too would show it late.
         let video_frames = crate::viewer::frames();
         let videos = cx.spawn(async move |this, cx| {
             while video_frames.recv().await.is_ok() {
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_millis(15)).await;
             }
         });
 
-        // A new picture of a shared screen: drawn at once, but never more than once a frame.
+        // A new picture of a shared screen: drawn with the window's next one. Waiting here too would show it late.
         let (pictures_tx, pictures) = async_channel::bounded::<()>(1);
         nook_media::screen::on_picture(move || {
             let _ = pictures_tx.try_send(());
@@ -465,7 +472,6 @@ impl NookApp {
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_millis(15)).await;
             }
         });
 
@@ -502,6 +508,10 @@ impl NookApp {
             note_cursor_room: None,
             open_board: None,
             board: Default::default(),
+            sound_menu: false,
+            sound_menu_closed: None,
+            viewer_width: 2560,
+            scrolls: HashMap::new(),
             status_menu: None,
             space_settings: None,
             ring: None,
@@ -1205,6 +1215,10 @@ impl NookApp {
         .detach();
     }
 
+    pub fn scroll(&mut self, list: &'static str) -> gpui::ScrollHandle {
+        self.scrolls.entry(list).or_default().clone()
+    }
+
     pub fn leave_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(space) = self.space() else { return };
         let room = space.room.id.clone();
@@ -1506,7 +1520,10 @@ impl Render for NookApp {
         self.window_active = window.is_window_active();
         self.sweep_videos(window);
         let t = theme(cx);
-        let body = if !self.welcomed {
+        let body = if self.viewer.is_some() {
+            // The viewer covers all of it: drawing it again for each picture of a video is slow.
+            div().size_full().into_any_element()
+        } else if !self.welcomed {
             self.render_welcome(window, cx).into_any_element()
         } else {
             div()
@@ -1561,6 +1578,8 @@ impl Render for NookApp {
                     cx.notify();
                 } else if ev.keystroke.key == "escape" && this.board.maker.is_some() {
                     this.close_maker(cx);
+                } else if ev.keystroke.key == "escape" && this.sound_menu {
+                    this.close_sound_menu(cx);
                 } else if ev.keystroke.key == "escape" && this.share_menu.is_some() {
                     this.close_share_menu(window, cx);
                 } else if ev.keystroke.key == "escape" && this.stage.full && this.viewer.is_none() && this.dialog.is_none() {

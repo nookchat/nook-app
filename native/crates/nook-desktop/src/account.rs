@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, FontWeight, Window};
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, Window};
 use nook_core::{book, me, registry, store::store};
 
 use crate::app::{Dialog, NookApp};
@@ -92,13 +92,11 @@ impl NookApp {
             .into_any_element()
     }
 
-    /// How to put Claude in your spaces, as the web app says it.
-    pub fn settings_claude(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// How to put an AI app in your spaces, by way of Nook's MCP server.
+    pub fn settings_mcp(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx);
         let owner = me::identity().pubkey.clone();
         let server = book::default_server();
-        let update = mcp_update_command(&owner);
-        let add = mcp_command(&server, &owner);
         let code = |id: &'static str, text: String, cx: &mut Context<Self>| {
             let copied = text.clone();
             div()
@@ -111,46 +109,29 @@ impl NookApp {
                     this.say("Copied.", cx);
                 }))))
         };
-        let step = |n: u8, title: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .mt(px(8.))
-                .child(div().size(px(24.)).flex_none().rounded(px(12.)).bg(t.accent).text_color(t.on_accent).text_size(px(13.)).font_weight(FontWeight::BOLD).flex().items_center().justify_center().child(n.to_string()))
-                .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+        let get = code("copy-get", mcp_update_command(&owner), cx);
+        let claude = code("copy-add", mcp_add_command(&server), cx);
+        let other = code("copy-json", mcp_json(&server), cx);
+        let ask = code("copy-ask", "Join my Nook space: <paste the invite link>".into(), cx);
+        let place = if cfg!(windows) {
+            "You need Node.js on your computer. Paste this in Git Bash. Paste it again later to get the newest version."
+        } else {
+            "You need Node.js on your computer. Paste this in a terminal. Paste it again later to get the newest version."
         };
-        let first = code("copy-add", add, cx);
-        let second = code("copy-ask", "Join my Nook space: <paste the invite link>".into(), cx);
-        let again = code("copy-update", update, cx);
         div()
             .flex()
             .flex_col()
             .gap(px(20.))
+            .child(note("Nook has an MCP server. It lets an AI app that speaks MCP, such as Claude, read your channels, send messages, reply and react. The AI joins as its own member, with a robot beside its name, and only in the spaces you invite it to.", cx))
+            .child(self.section("1. Get the server", cx).child(note(place, cx)).child(get))
             .child(
-                self.section("Claude in your spaces", cx)
-                    .child(note("Claude can read your channels, send messages, reply and react. It joins as its own member, named Claude, with a robot beside its name, so everybody sees what it wrote. It only goes in the spaces you invite it to.", cx))
-                    .child(step(1, "Add Nook to Claude"))
-                    .child(note("You need Claude Code and Node.js on your computer. Paste this in a terminal:", cx))
-                    .child(first)
-                    .child(step(2, "Invite Claude to a space"))
-                    .child(note("Open a space, choose Invite, and copy the link. Then tell Claude:", cx))
-                    .child(second)
-                    .child(step(3, "Ask it anything"))
-                    .child(note("For example: \"Catch me up on #general\", \"Tell the crew I am 10 minutes late\", or \"React to Leo's last message with 🔥\".", cx)),
+                self.section("2. Add it to your AI app", cx)
+                    .child(note("For Claude Code, paste this in the same place:", cx))
+                    .child(claude)
+                    .child(note("For any other app, put this in its MCP settings:", cx))
+                    .child(other),
             )
-            .child(
-                self.section("Added Claude before?", cx)
-                    .child(note("Paste this in a terminal to get the newest version. Then start a new Claude Code session. Claude shows as your AI agent, and you can change its picture from its profile.", cx))
-                    .child(again),
-            )
-            .child(
-                self.section("Good to know", cx)
-                    .child(note("Claude keeps its own key in ~/.nook-mcp on your computer. Delete that folder to make it a new member.", cx))
-                    .child(note("Kick Claude from a space, as you would anybody, to take it out.", cx))
-                    .child(note("Its picture is yours to choose: open its profile and choose Change picture.", cx))
-                    .child(note("It cannot join voice.", cx)),
-            )
+            .child(self.section("3. Invite it to a space", cx).child(note("Open a space, choose Invite people, and copy the link. Then tell your AI:", cx)).child(ask))
             .into_any_element()
     }
 }
@@ -166,10 +147,20 @@ pub fn mcp_update_command(owner: &str) -> String {
     format!("mkdir -p ~/.nook-mcp && curl -fsSL {} -o ~/.nook-mcp/nook-mcp.mjs && printf '%s' {owner} > ~/.nook-mcp/owner", mcp_file_url())
 }
 
-/// The one command that puts the MCP server on this computer and adds it to Claude Code.
-pub fn mcp_command(server: &str, owner: &str) -> String {
+/// Adds the server to Claude Code, once it is on this computer.
+pub fn mcp_add_command(server: &str) -> String {
     let env = if server.is_empty() { String::new() } else { format!(" --env NOOK_SERVER={server}") };
-    format!("{} && claude mcp add nook --scope user{env} -- node ~/.nook-mcp/nook-mcp.mjs", mcp_update_command(owner))
+    format!("claude mcp add nook --scope user{env} -- node ~/.nook-mcp/nook-mcp.mjs")
+}
+
+/// The same for any other app, as they all write it. No shell reads this, so the path is whole.
+pub fn mcp_json(server: &str) -> String {
+    let file = dirs::home_dir().unwrap_or_default().join(".nook-mcp").join("nook-mcp.mjs");
+    let mut nook = serde_json::json!({ "command": "node", "args": [file.to_string_lossy().replace('\\', "/")] });
+    if !server.is_empty() {
+        nook["env"] = serde_json::json!({ "NOOK_SERVER": server });
+    }
+    serde_json::to_string_pretty(&serde_json::json!({ "mcpServers": { "nook": nook } })).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -177,11 +168,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_commands_read_as_the_web_app_writes_them() {
+    fn the_commands_are_the_web_apps_own_in_two_steps() {
         assert_eq!(
-            mcp_command("https://chat.example.com", "abc123"),
+            format!("{} && {}", mcp_update_command("abc123"), mcp_add_command("https://chat.example.com")),
             "mkdir -p ~/.nook-mcp && curl -fsSL https://nookchat.app/nook-mcp.mjs -o ~/.nook-mcp/nook-mcp.mjs && printf '%s' abc123 > ~/.nook-mcp/owner && claude mcp add nook --scope user --env NOOK_SERVER=https://chat.example.com -- node ~/.nook-mcp/nook-mcp.mjs"
         );
-        assert!(!mcp_command("", "k").contains("--env"));
+        assert!(!mcp_add_command("").contains("--env"));
+    }
+
+    #[test]
+    fn the_settings_for_other_apps_are_json() {
+        let v: serde_json::Value = serde_json::from_str(&mcp_json("https://chat.example.com")).unwrap();
+        let nook = &v["mcpServers"]["nook"];
+        assert_eq!(nook["command"], "node");
+        assert!(nook["args"][0].as_str().unwrap().ends_with("/.nook-mcp/nook-mcp.mjs"));
+        assert_eq!(nook["env"]["NOOK_SERVER"], "https://chat.example.com");
+        assert!(!mcp_json("").contains("env"));
     }
 }

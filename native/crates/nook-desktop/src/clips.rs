@@ -184,7 +184,7 @@ impl NookApp {
     fn trim_tick(&mut self) {
         let Some(trim) = self.recording_clips.trim.as_mut() else { return };
         let Some(p) = &trim.player else { return };
-        if trim.base.is_none() && p.picture().is_some() {
+        if trim.base.is_none() && p.started() {
             // A joined Steam part keeps the recording's own clock: its first picture is `from`.
             trim.base = Some(if trim.joined.is_some() { p.position() - trim.from } else { 0.0 });
         }
@@ -460,7 +460,7 @@ impl NookApp {
     fn render_trim(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = theme(cx);
         let Some(trim) = self.recording_clips.trim.as_ref() else { return div().into_any_element() };
-        let picture = trim.player.as_ref().and_then(|p| p.picture());
+        let picture = trim.player.as_ref().and_then(|p| p.take_picture());
         let frame = self.frames.image("clip", picture);
         let trim = self.recording_clips.trim.as_ref().unwrap();
         let playing = trim.player.as_ref().is_some_and(|p| p.playing());

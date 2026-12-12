@@ -12,7 +12,7 @@ use nook_media::board;
 use crate::app::NookApp;
 use crate::theme::{theme, DISPLAY};
 use crate::widgets::input::TextInput;
-use crate::widgets::{button, field_frame, icon, Kind};
+use crate::widgets::{button, field_frame, Kind};
 
 /// The longest a sound may be, in seconds.
 const MOST: f32 = board::MOST_SECONDS;
@@ -83,8 +83,6 @@ pub struct BoardEdit {
 pub struct Board {
     pub maker: Option<SoundMaker>,
     pub edit: Option<BoardEdit>,
-    /// The panel shows how to change each sound in place of playing it.
-    pub keeping: bool,
 }
 
 impl SoundMaker {
@@ -759,33 +757,6 @@ impl NookApp {
             }),
             &t,
         ))
-    }
-
-    /// The panel's head: add a sound, make a group, and keep the board.
-    pub fn board_tools(&self, space: &Arc<Space>, cx: &mut Context<Self>) -> AnyElement {
-        let t = theme(cx);
-        let _ = space;
-        let keeping = self.board.keeping;
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .px(px(4.))
-            .pb(px(8.))
-            .child(button("board-add", "Add a sound", Kind::Accent, cx).h(px(32.)).px(px(12.)).text_size(px(13.)).on_click(cx.listener(|this, _, window, cx| this.add_sound(window, cx))))
-            .child(button("board-group", "New group", Kind::Secondary, cx).h(px(32.)).px(px(12.)).text_size(px(13.)).on_click(cx.listener(|this, _, window, cx| this.edit_group(None, window, cx))))
-            .child(
-                button("board-keep", if keeping { "Done" } else { "Change" }, if keeping { Kind::Primary } else { Kind::Ghost }, cx)
-                    .h(px(32.))
-                    .px(px(12.))
-                    .text_size(px(13.))
-                    .child(icon(if keeping { "check" } else { "edit" }, 14., if keeping { t.on_brand } else { t.text_secondary }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.board.keeping = !this.board.keeping;
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
     }
 }
 

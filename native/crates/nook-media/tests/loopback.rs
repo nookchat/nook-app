@@ -75,11 +75,12 @@ async fn opus_crosses_a_call() {
     let offer = a.create_offer(None).await.unwrap();
     a.set_local_description(offer).await.unwrap();
     let sdp = a.local_description().await.unwrap().sdp;
-    b.set_remote_description(RTCSessionDescription::offer(sdp).unwrap()).await.unwrap();
+    assert!(link::ask_for_best_sound(&sdp).contains(";maxaveragebitrate=128000\r\n"), "{sdp}");
+    b.set_remote_description(RTCSessionDescription::offer(link::ask_for_best_sound(&sdp)).unwrap()).await.unwrap();
     let answer = b.create_answer(None).await.unwrap();
     b.set_local_description(answer).await.unwrap();
     let sdp = b.local_description().await.unwrap().sdp;
-    a.set_remote_description(RTCSessionDescription::answer(sdp).unwrap()).await.unwrap();
+    a.set_remote_description(RTCSessionDescription::answer(link::ask_for_best_sound(&sdp)).unwrap()).await.unwrap();
 
     let (a2, b2) = (a.clone(), b.clone());
     tokio::spawn(async move {
@@ -172,14 +173,14 @@ async fn sound_and_camera_cross_both_ways() {
     a.set_local_description(offer).await.unwrap();
     let sdp = a.local_description().await.unwrap().sdp;
     assert!(sdp.contains("m=video"));
-    b.set_remote_description(RTCSessionDescription::offer(sdp).unwrap()).await.unwrap();
+    b.set_remote_description(RTCSessionDescription::offer(link::ask_for_best_sound(&sdp)).unwrap()).await.unwrap();
     let (b_mic, b_cam) = (local(RtpCodecKind::Audio, 21), local(RtpCodecKind::Video, 22));
     let b_senders = (b.add_track(b_mic.clone() as Arc<dyn TrackLocal>).await.unwrap(), b.add_track(b_cam.clone() as Arc<dyn TrackLocal>).await.unwrap());
     let answer = b.create_answer(None).await.unwrap();
     b.set_local_description(answer).await.unwrap();
     let sdp = b.local_description().await.unwrap().sdp;
     assert_eq!(sdp.matches("m=").count(), 2, "the answer has the offer's two lines: {sdp}");
-    a.set_remote_description(RTCSessionDescription::answer(sdp).unwrap()).await.unwrap();
+    a.set_remote_description(RTCSessionDescription::answer(link::ask_for_best_sound(&sdp)).unwrap()).await.unwrap();
 
     let (a2, b2) = (a.clone(), b.clone());
     tokio::spawn(async move {

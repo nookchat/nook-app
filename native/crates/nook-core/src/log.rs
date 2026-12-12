@@ -60,6 +60,17 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
     PermissionInfo { id: "space", label: "The space", about: "Rename it, clear its history, or delete it" },
 ];
 
+/// The choices for how good voices may be, in kilobits a second, and shared screens, in rows.
+pub const VOICE_QUALITIES: [u32; 3] = [32, 64, 96];
+pub const SCREEN_QUALITIES: [u32; 2] = [480, 720];
+
+/// How good voices and shared screens may be in a space. 0 is as good as Nook goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Quality {
+    pub voice_kbps: u32,
+    pub screen_rows: u32,
+}
+
 fn all_permissions() -> Vec<String> {
     PERMISSIONS.iter().map(|p| p.id.to_string()).collect()
 }
@@ -989,6 +1000,24 @@ impl RoomLog {
             picture
         }))
         .clone()
+    }
+
+    /// How good voices and shared screens may be. The newest choice from a level that may change the
+    /// space wins, for each of the two. Anything but one of the choices is no limit.
+    pub fn quality(&self) -> Quality {
+        *self.cached("quality", || {
+            let mut q = Quality::default();
+            let auth = self.authority();
+            for e in self.all().iter() {
+                if e.kind != "space" || !(e.body.contains_key("voiceKbps") || e.body.contains_key("screenRows")) || !auth.can(&e.author, "space") {
+                    continue;
+                }
+                let chosen = |key: &str, choices: &[u32]| e.body.get(key).map(|v| v.as_u64().filter(|n| choices.iter().any(|c| *c as u64 == *n)).unwrap_or(0) as u32);
+                q.voice_kbps = chosen("voiceKbps", &VOICE_QUALITIES).unwrap_or(q.voice_kbps);
+                q.screen_rows = chosen("screenRows", &SCREEN_QUALITIES).unwrap_or(q.screen_rows);
+            }
+            q
+        })
     }
 
     fn hook_pubs(&self) -> Arc<HashSet<String>> {

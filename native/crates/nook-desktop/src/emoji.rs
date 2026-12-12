@@ -141,7 +141,7 @@ impl NookApp {
     }
 }
 
-fn gpui_tooltip(label: &'static str) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+pub fn gpui_tooltip(label: &'static str) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
     move |_, cx| cx.new(|_| Tip(label)).into()
 }
 

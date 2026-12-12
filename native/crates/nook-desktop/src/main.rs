@@ -43,6 +43,7 @@ mod sound_maker;
 mod status;
 mod typing;
 mod side;
+mod soundboard;
 mod sounds;
 mod youtube;
 mod stage;

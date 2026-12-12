@@ -711,6 +711,23 @@ export class RoomLog {
     })
   }
 
+  /**
+   * The most rows a shared screen may have here, or 0 for no limit: 480 or 720, as the native
+   * app sets it in Space settings. The newest choice from a level that may change the space wins.
+   */
+  screenRows(): number {
+    return this.cached('screenRows', () => {
+      let rows = 0
+      const auth = this.authority()
+      for (const e of this.all()) {
+        if (e.kind !== 'space' || !('screenRows' in e.body)) continue
+        if (!auth.can(e.author, 'space')) continue
+        rows = e.body.screenRows === 480 || e.body.screenRows === 720 ? e.body.screenRows : 0
+      }
+      return rows
+    })
+  }
+
   private foldSpaceName(): string {
     let name = ''
     const auth = this.authority()

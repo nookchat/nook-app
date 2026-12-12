@@ -18,6 +18,23 @@ pub fn opus_codec() -> RTCRtpCodec {
     RTCRtpCodec { mime_type: MIME_TYPE_OPUS.to_owned(), clock_rate: 48_000, channels: 2, sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(), rtcp_feedback: vec![] }
 }
 
+/// Asks whoever reads this offer or answer to send voices at their best. A browser keeps to about
+/// 32kbps unless the other side names a figure. Put in the words sent and not in the codec above,
+/// as an answer repeats the codec of the offer.
+pub fn ask_for_best_sound(sdp: &str) -> String {
+    let opus: Vec<&str> = sdp.lines().filter_map(|l| l.strip_prefix("a=rtpmap:")?.split_once(' ')).filter(|(_, codec)| codec.to_ascii_lowercase().starts_with("opus/")).map(|(pt, _)| pt).collect();
+    let mut out = String::with_capacity(sdp.len() + 64);
+    for line in sdp.lines() {
+        out.push_str(line);
+        let ours = line.strip_prefix("a=fmtp:").and_then(|l| l.split_once(' ')).is_some_and(|(pt, _)| opus.contains(&pt));
+        if ours && !line.contains("maxaveragebitrate") {
+            out.push_str(&format!(";maxaveragebitrate={}", crate::limits::voice_bitrate()));
+        }
+        out.push_str("\r\n");
+    }
+    out
+}
+
 fn feedback() -> Vec<RTCPFeedback> {
     [("goog-remb", ""), ("ccm", "fir"), ("nack", ""), ("nack", "pli")].into_iter().map(|(typ, parameter)| RTCPFeedback { typ: typ.into(), parameter: parameter.into() }).collect()
 }

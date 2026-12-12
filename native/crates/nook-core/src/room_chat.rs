@@ -352,6 +352,16 @@ impl RoomChat {
         self.write("space", obj(vec![("name", json!(js::take_trim(name, 32)))]))
     }
 
+    /// How good voices may be here, in kilobits a second: one of `VOICE_QUALITIES`, or 0 for no limit.
+    pub fn set_voice_quality(&mut self, kbps: u32) -> LogEvent {
+        self.write("space", obj(vec![("voiceKbps", json!(kbps))]))
+    }
+
+    /// How good shared screens may be here, in rows: one of `SCREEN_QUALITIES`, or 0 for no limit.
+    pub fn set_screen_quality(&mut self, rows: u32) -> LogEvent {
+        self.write("space", obj(vec![("screenRows", json!(rows))]))
+    }
+
     /// A ban is a removal that also closes the space's old invites.
     pub fn set_role(&mut self, subject: &str, role: &str, ban: bool) -> LogEvent {
         let mut body = obj(vec![("subject", json!(subject)), ("role", json!(role))]);
@@ -810,6 +820,28 @@ mod tests {
         // Into another room, nothing opens.
         let mut c = RoomChat::new(&"cd".repeat(16), "", Identity::generate(), "Third");
         assert!(c.absorb(&lines, &places).0.is_empty());
+    }
+
+    #[test]
+    fn only_keepers_set_how_good_calls_may_be() {
+        use crate::log::Quality;
+        let mut owner = chat();
+        owner.claim_founder();
+        owner.set_space_name("Ours");
+        assert_eq!(owner.log.quality(), Quality::default());
+        owner.set_voice_quality(64);
+        owner.set_screen_quality(720);
+        assert_eq!(owner.log.quality(), Quality { voice_kbps: 64, screen_rows: 720 });
+        // The name stays: an older app reads these as a change of nothing.
+        assert_eq!(owner.log.space_name(), "Ours");
+        let mut guest = RoomChat::new(&owner.log.room, "", Identity::generate(), "Guest");
+        let theirs = guest.set_voice_quality(32);
+        owner.log.add(theirs, Some(50.0));
+        assert_eq!(owner.log.quality().voice_kbps, 64);
+        // Not one of the choices, and no limit again.
+        owner.write_raw("space", obj(vec![("voiceKbps", json!(7))]));
+        owner.set_screen_quality(0);
+        assert_eq!(owner.log.quality(), Quality::default());
     }
 
     #[test]

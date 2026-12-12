@@ -33,14 +33,12 @@ use webrtc::peer_connection::{PeerConnection, PeerConnectionEventHandler, RTCIce
 use webrtc::rtp_transceiver::RtpSender;
 
 use crate::audio::{self, Decoder};
+use crate::limits::Screen;
 use crate::link::{self, Ice};
 
 /// At most this many watch your screen at once, as in the web app.
 const MAX_WATCHERS: usize = 12;
-/// Wider than this is made smaller before it is sent: software H.264 keeps up to here.
-const MOST_WIDTH: usize = 1920;
 const FRAME_RATE: f32 = 30.0;
-const BITRATE: u32 = 4_000_000;
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static FRAME_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -296,6 +294,8 @@ struct Host {
 pub(crate) struct Feeder {
     pub(crate) stop: Arc<AtomicBool>,
     encoder: openh264::encoder::Encoder,
+    /// What the encoder was made for.
+    limit: Screen,
     units: broadcast::Sender<(Bytes, Duration)>,
     want_key: Arc<AtomicBool>,
     last: Option<Instant>,
@@ -306,11 +306,22 @@ pub(crate) struct Feeder {
 
 pub(crate) type GrabberFlags = (broadcast::Sender<(Bytes, Duration)>, Arc<AtomicBool>, Arc<Mutex<Option<Picture>>>, Arc<AtomicBool>);
 
+/// An encoder for a screen as good as the space allows.
+fn encoder_for(limit: Screen) -> anyhow::Result<openh264::encoder::Encoder> {
+    let config = EncoderConfig::new()
+        .bitrate(BitRate::from_bps(limit.bitrate))
+        .max_frame_rate(FrameRate::from_hz(FRAME_RATE))
+        .usage_type(UsageType::ScreenContentRealTime)
+        .rate_control_mode(RateControlMode::Bitrate)
+        .skip_frames(true);
+    Ok(openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config)?)
+}
+
 /// Halves the picture (by whole steps) until it is no wider than the most.
 /// `stride` is the bytes in one row of the source, which can be more than its width.
-fn shrink(bgra: &[u8], w: usize, h: usize, stride: usize, out: &mut Vec<u8>) -> (usize, usize) {
+fn shrink(bgra: &[u8], w: usize, h: usize, stride: usize, most: usize, out: &mut Vec<u8>) -> (usize, usize) {
     let mut step = 1;
-    while w / step > MOST_WIDTH {
+    while w / step > most {
         step += 1;
     }
     // Even sizes: H.264's colour is at half size.
@@ -336,14 +347,10 @@ pub(crate) fn next_seq() -> u64 {
 impl Feeder {
     pub(crate) fn new(flags: GrabberFlags) -> anyhow::Result<Self> {
         let (units, want_key, preview, stop) = flags;
-        let config = EncoderConfig::new()
-            .bitrate(BitRate::from_bps(BITRATE))
-            .max_frame_rate(FrameRate::from_hz(FRAME_RATE))
-            .usage_type(UsageType::ScreenContentRealTime)
-            .rate_control_mode(RateControlMode::Bitrate)
-            .skip_frames(true);
-        let encoder = openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config)?;
-        Ok(Self { stop, encoder, units, want_key, last: None, small: Vec::new(), preview, preview_at: Instant::now() - Duration::from_secs(1) })
+        // Software H.264 keeps up to 1080p; a space may ask for less.
+        let limit = crate::limits::screen();
+        let encoder = encoder_for(limit)?;
+        Ok(Self { stop, encoder, limit, units, want_key, last: None, small: Vec::new(), preview, preview_at: Instant::now() - Duration::from_secs(1) })
     }
 
     pub(crate) fn stopped(&self) -> bool {
@@ -364,7 +371,12 @@ impl Feeder {
         let since = self.last.map(|l| now - l).unwrap_or(Duration::from_millis(33));
         self.last = Some(now);
         *CAPTURED.lock() = (w as u32, h as u32);
-        let (nw, nh) = shrink(bgra, w, h, stride, &mut self.small);
+        let limit = crate::limits::screen();
+        if limit != self.limit {
+            self.encoder = encoder_for(limit)?;
+            self.limit = limit;
+        }
+        let (nw, nh) = shrink(bgra, w, h, stride, limit.width, &mut self.small);
         if nw < 16 || nh < 16 {
             return Ok(());
         }
@@ -680,6 +692,20 @@ impl Screens {
         }
         host.stop.store(true, Ordering::SeqCst);
         self.0.announce();
+    }
+
+    /// You left a voice channel: your share in it ends, and so do the ones in it that you watch. A
+    /// share started outside any call goes on.
+    pub fn leave_call(&self, channel: &str) {
+        let mine = self.0.host.lock().as_ref().is_some_and(|h| h.channel.as_deref() == Some(channel));
+        if mine {
+            self.stop_sharing();
+        }
+        for (sharer, at) in self.sharers() {
+            if at == channel && self.is_watching(&sharer) {
+                self.stop_watching(&sharer);
+            }
+        }
     }
 
     /// What the screens add to each announce.

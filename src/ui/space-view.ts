@@ -4135,6 +4135,8 @@ export class SpaceView {
   }
 
   private leaveVoice(): void {
+    // A screen shared in the call ends with it.
+    if (this.capture && this.voice?.state.channel) this.stopSharing()
     this.space.leaveVoice()
     this.announceMe()
     this.draw()
@@ -5333,6 +5335,7 @@ export class SpaceView {
       height: s?.height ?? 1080,
       fps: this.settings.fps,
       bitrateScale: this.settings.bitrateScale,
+      mostRows: this.chat?.log.screenRows() ?? 0,
     })
   }
 

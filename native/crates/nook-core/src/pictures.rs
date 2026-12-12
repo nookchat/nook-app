@@ -38,6 +38,16 @@ pub fn is_clip(url: &str) -> bool {
     }
 }
 
+/// A linked clip that stands for a GIF, as GIF sites serve them: short, silent and looping.
+pub fn is_gif_clip(address: &str) -> bool {
+    let Ok(url) = url::Url::parse(address) else { return false };
+    let host = url.host_str().unwrap_or("").to_lowercase();
+    let from_a_gif_site = ["tenor.com", "giphy.com", "klipy.com", "gfycat.com", "redgifs.com", "gifer.com"].iter().any(|s| host == *s || host.ends_with(&format!(".{s}")));
+    // The GIF picker writes the size after the address: #480x270.
+    let picked = url.fragment().and_then(|f| f.split_once('x')).is_some_and(|(w, h)| w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok());
+    is_clip(address) && (from_a_gif_site || picked)
+}
+
 fn path_and_query(url: &url::Url) -> String {
     match url.query() {
         Some(q) => format!("{}?{}", url.path(), q),
@@ -86,4 +96,19 @@ pub fn is_drawing(text: &str) -> bool {
 /// A file, a picture or clip link, or a drawing: what a channel marked Media only lets through.
 pub fn has_media(text: &str, files: usize) -> bool {
     files > 0 || !image_links(text).is_empty() || is_drawing(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gifs_are_told_from_videos() {
+        assert!(is_gif_clip("https://media.tenor.com/abc/cat.mp4"));
+        assert!(is_gif_clip("https://static.klipy.com/a/b.mp4"));
+        assert!(is_gif_clip("https://example.com/a.webm#480x270"));
+        assert!(!is_gif_clip("https://files.catbox.moe/round.mp4"));
+        assert!(!is_gif_clip("https://nottenor.com/round.mp4"));
+        assert!(!is_gif_clip("https://media.tenor.com/abc/cat.png"));
+    }
 }

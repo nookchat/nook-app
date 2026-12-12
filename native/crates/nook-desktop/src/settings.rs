@@ -18,13 +18,13 @@ use crate::widgets::{avatar, button, field_frame, icon, Kind};
 
 /// The tabs, in the order of the list, with the heading of the section each opens.
 const TABS: &[(&str, &str, &str, &str)] = &[
-    ("profile", "Profile", "user", "User settings"),
-    ("servers", "Servers", "server", "User settings"),
-    ("claude", "Connect Claude", "bot", "User settings"),
-    ("appearance", "Appearance", "sun", "App settings"),
-    ("voice", "Voice & audio", "mic", "App settings"),
-    ("notifications", "Notifications", "bell", "App settings"),
-    ("activity", "Activity", "game", "App settings"),
+    ("profile", "Profile", "user", "Account"),
+    ("servers", "Servers", "server", "Account"),
+    ("mcp", "MCP", "bot", "Account"),
+    ("appearance", "Appearance", "sun", "App"),
+    ("voice", "Voice & audio", "mic", "App"),
+    ("notifications", "Notifications", "bell", "App"),
+    ("activity", "Activity", "game", "App"),
     ("about", "About", "info", ""),
 ];
 
@@ -183,9 +183,19 @@ impl NookApp {
         };
         if devices_changed {
             // Opening a device can take a moment: not on the drawing thread.
-            cx.background_executor().spawn(async move { audio::set_mic_settings(next) }).detach();
-        } else {
-            audio::set_mic_settings(next);
+            let opened = cx.background_executor().spawn(async move { audio::set_mic_settings(next) });
+            cx.spawn(async move |this, cx| {
+                let opened = opened.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Err(why) = opened {
+                        this.say(why, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else if let Err(why) = audio::set_mic_settings(next) {
+            self.say(why, cx);
         }
         cx.notify();
     }
@@ -355,7 +365,8 @@ impl NookApp {
             .bg(t.surface_1)
             .border_r_1()
             .border_color(t.border)
-            .child(div().px(px(12.)).pb(px(10.)).font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(20.)).line_height(px(26.)).child("Settings"));
+            .child(div().px(px(12.)).font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(20.)).line_height(px(26.)).child("Your settings"))
+            .child(div().px(px(12.)).pb(px(14.)).text_size(px(12.5)).line_height(px(17.)).text_color(t.text_muted).child("Just for you, in every space"));
         let mut group = None;
         for (i, (id, label, glyph, heading)) in TABS.iter().enumerate() {
             if i == 0 || group != Some(*heading) {
@@ -394,7 +405,7 @@ impl NookApp {
                 let profile = self.settings_profile(window, cx);
                 div().flex().flex_col().gap(px(20.)).child(profile).child(self.settings_delete_account(cx)).into_any_element()
             }
-            "claude" => self.settings_claude(cx),
+            "mcp" => self.settings_mcp(cx),
             "servers" => self.settings_servers(window, cx),
             "appearance" => self.settings_appearance(cx),
             "voice" => self.settings_voice(cx),
@@ -962,8 +973,8 @@ impl NookApp {
         page = page.child(
             self.section("Voice processing", cx)
                 .child(switch_row("p-echo", "Echo cancellation", "Takes what your speakers play back out of your mic", s.echo, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.echo = !s.echo, cx))))
-                .child(switch_row("p-denoise", "Noise suppression", "Quiets steady sounds: fans, hum, traffic", s.denoise, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.denoise = !s.denoise, cx))))
-                .child(switch_row("p-smart", "Smart noise removal", "A neural filter for keyboards, clicks and barking, on top", s.smart, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.smart = !s.smart, cx))))
+                .child(switch_row("p-denoise", "Noise suppression", if s.smart { "Not needed while smart noise removal is on" } else { "Quiets steady sounds: fans, hum, traffic" }, s.denoise, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.denoise = !s.denoise, cx))))
+                .child(switch_row("p-smart", "Smart noise removal", "Sends your voice and nothing else: no keyboard, clicks, fans or barking", s.smart, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.smart = !s.smart, cx))))
                 .child(switch_row("p-gain", "Automatic gain", "Brings a quiet voice up and a loud one down", s.auto_gain, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.auto_gain = !s.auto_gain, cx)))),
         );
 

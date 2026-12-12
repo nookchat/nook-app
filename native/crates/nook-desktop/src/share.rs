@@ -1,6 +1,7 @@
 //! Picking what to share: a menu by the button with a live picture of each screen and window,
 //! not Windows' own picker in a window of its own.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,9 @@ use crate::widgets::icon;
 
 /// How often the pictures in the menu are taken again while it is open.
 const REFRESH: Duration = Duration::from_millis(1500);
+
+/// The menu shows windows, not screens. As it was last left, for the next time it opens.
+static WINDOWS: AtomicBool = AtomicBool::new(false);
 
 pub struct ShareMenu {
     space: Arc<Space>,
@@ -85,6 +89,7 @@ impl NookApp {
         self.share_thumbs.keep_only(&[], window);
         let Some(voice) = nook_media::voice::voice_of(&menu.space.room.id) else { return };
         let channel = nook_core::space::VoiceLink::channel(&*voice);
+        voice.keep_limits();
         let screens = voice.screens.clone();
         let starting = cx.background_executor().spawn(async move { screens.share_target(channel, Some(target)) });
         cx.spawn(async move |this, cx| {
@@ -158,33 +163,52 @@ impl NookApp {
                 .into_any_element()
         };
 
-        let heading = |words: &'static str| div().px(px(6.)).pt(px(6.)).pb(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child(words.to_uppercase());
+        let windows_shown = WINDOWS.load(Ordering::Relaxed);
+        let counted = |windows: bool| choices.as_ref().map(|all| all.iter().filter(|c| matches!(c.target, Target::Window(_)) == windows).count());
+        let mut toggle = div().flex_none().mx(px(16.)).mb(px(10.)).p(px(3.)).flex().gap(px(3.)).rounded(px(11.)).bg(t.surface_2);
+        for (id, words, glyph, windows) in [("share-screens", "Screens", "monitor", false), ("share-windows", "Windows", "window", true)] {
+            let on = windows == windows_shown;
+            toggle = toggle.child(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .h(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(7.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(on, |d| d.bg(t.surface_1).text_color(t.text_primary).shadow_sm())
+                    .when(!on, |d| d.text_color(t.text_secondary).hover(|s| s.text_color(t.text_primary)))
+                    .child(icon(glyph, 15., if on { t.accent_text } else { t.text_secondary }))
+                    .child(words)
+                    .children(counted(windows).map(|n| div().text_size(px(12.)).text_color(t.text_muted).child(n.to_string())))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        WINDOWS.store(windows, Ordering::Relaxed);
+                        cx.notify();
+                    })),
+            );
+        }
 
         let mut body = div().flex().flex_col().gap(px(4.));
         match &choices {
             None => body = body.child(div().h(px(160.)).flex().items_center().justify_center().text_color(t.text_muted).text_size(px(13.)).child("Looking for screens and windows…")),
             Some(all) => {
-                let screens: Vec<&Choice> = all.iter().filter(|c| matches!(c.target, Target::Screen(_))).collect();
-                let windows: Vec<&Choice> = all.iter().filter(|c| matches!(c.target, Target::Window(_))).collect();
-                if !screens.is_empty() {
-                    // Two screens side by side are big; more go small, so they fit one row.
-                    let wide = screens.len() <= 2;
-                    let mut row = div().flex().flex_wrap();
-                    for c in screens {
-                        row = row.child(card(self, c, wide, window, cx));
-                    }
-                    body = body.child(heading("Screens")).child(row);
+                let shown: Vec<&Choice> = all.iter().filter(|c| matches!(c.target, Target::Window(_)) == windows_shown).collect();
+                if shown.is_empty() {
+                    let words = if windows_shown { "No windows are open to share." } else { "No screens were found." };
+                    body = body.child(div().h(px(160.)).flex().items_center().justify_center().text_color(t.text_muted).text_size(px(13.)).child(words));
                 }
-                if !windows.is_empty() {
-                    let mut row = div().flex().flex_wrap();
-                    for c in windows {
-                        row = row.child(card(self, c, false, window, cx));
-                    }
-                    body = body.child(heading("Windows")).child(row);
+                // Two screens side by side are big; more go small, so they fit one row.
+                let wide = !windows_shown && shown.len() <= 2;
+                let mut row = div().flex().flex_wrap();
+                for c in shown {
+                    row = row.child(card(self, c, wide, window, cx));
                 }
-                if all.is_empty() {
-                    body = body.child(div().h(px(120.)).flex().items_center().justify_center().text_color(t.text_muted).text_size(px(13.)).child("Nothing to share was found."));
-                }
+                body = body.child(row);
             }
         }
 
@@ -193,7 +217,8 @@ impl NookApp {
             .id("share-menu")
             .occlude()
             .w(px(540.))
-            .max_h(most_h)
+            // One height for both, so the toggle stays under the mouse.
+            .h(most_h.min(px(440.)))
             .flex()
             .flex_col()
             .rounded(px(16.))
@@ -226,7 +251,8 @@ impl NookApp {
                             .on_click(cx.listener(|this, _, window, cx| this.close_share_menu(window, cx))),
                     ),
             )
-            .child(div().id("share-menu-list").flex_1().min_h_0().overflow_y_scroll().px(px(10.)).pb(px(12.)).child(body));
+            .child(toggle)
+            .child(div().id(if windows_shown { "share-menu-windows" } else { "share-menu-screens" }).flex_1().min_h_0().overflow_y_scroll().px(px(10.)).pb(px(12.)).child(body));
 
         Some(
             deferred(

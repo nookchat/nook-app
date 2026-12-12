@@ -624,7 +624,7 @@ impl Voice {
         let offer = call.pc.create_offer(None).await?;
         call.pc.set_local_description(offer).await?;
         let sdp = call.pc.local_description().await.map(|d| d.sdp).unwrap_or_default();
-        self.send("voffer", peer, json!({ "sdp": sdp, "type": "offer" }));
+        self.send("voffer", peer, json!({ "sdp": link::ask_for_best_sound(&sdp), "type": "offer" }));
         Ok(())
     }
 
@@ -646,8 +646,17 @@ impl Voice {
         let answer = call.pc.create_answer(None).await?;
         call.pc.set_local_description(answer).await?;
         let sdp = call.pc.local_description().await.map(|d| d.sdp).unwrap_or_default();
-        self.send("vanswer", peer, json!({ "sdp": sdp, "type": "answer" }));
+        self.send("vanswer", peer, json!({ "sdp": link::ask_for_best_sound(&sdp), "type": "answer" }));
         Ok(())
+    }
+
+    /// Takes on how good voices and screens may be here, while this is where you talk, or where you
+    /// share a screen outside any call.
+    pub fn keep_limits(&self) {
+        if self.channel().is_some() || in_voice().is_none() {
+            let quality = self.space().map(|s| s.chat.lock().log.quality()).unwrap_or_default();
+            crate::limits::set(quality);
+        }
     }
 
     fn retry(&self) {
@@ -763,6 +772,9 @@ impl VoiceLink for Voice {
     }
 
     fn recheck_talk(&self) {
+        if self.channel().is_some() || self.screens.sharing() {
+            self.keep_limits();
+        }
         self.tell();
     }
 
@@ -800,8 +812,10 @@ impl VoiceLink for Voice {
         if let Some(retry) = retry {
             retry.abort();
         }
-        if was.is_some() {
+        if let Some(was) = was {
+            self.screens.leave_call(&was);
             if in_voice().is_none() {
+                crate::limits::set(Default::default());
                 audio::stop();
             }
             self.announce();
@@ -820,7 +834,10 @@ impl VoiceLink for Voice {
                 }
             }
         }
-        if self.channel().is_some() {
+        if let Some(was) = self.channel() {
+            if was != channel {
+                self.screens.leave_call(&was);
+            }
             let calls: Vec<Arc<Call>> = self.state.lock().calls.drain().map(|(_, c)| c).collect();
             for call in calls {
                 call.close();
@@ -848,6 +865,7 @@ impl VoiceLink for Voice {
             }
         }
         let _ = space;
+        self.keep_limits();
         self.announce();
         self.retry();
         Ok(())

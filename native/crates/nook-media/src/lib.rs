@@ -6,6 +6,7 @@ pub mod board;
 pub mod camera;
 pub mod clip;
 pub mod dsp;
+pub mod limits;
 pub mod link;
 pub mod people;
 pub mod recordings;
