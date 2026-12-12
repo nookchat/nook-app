@@ -17,6 +17,19 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-12',
+    title: 'Clearer voices and smooth videos',
+    items: [
+      'In the small app, Smart noise removal now takes out keyboards, clicks and other noise much better, and voices are sent in higher quality.',
+      'Videos and game clips play smoothly in the small app.',
+      'The soundboard pops up above its button. Add and change sounds in Space settings.',
+      'Space owners can set how good voices and shared screens may be, in Space settings.',
+      'Pick between screens and windows when you share. Your share ends when you leave the call.',
+      'If a microphone or speaker will not open, Nook goes back to the one that worked.',
+      'Connect Claude and other AI apps from Settings, MCP.',
+    ],
+  },
+  {
     id: '2026-12-11-5',
     title: 'The small app comes to the Mac',
     items: [
