@@ -88,7 +88,7 @@ impl NookApp {
                             .rounded(px(14.))
                             .bg(t.surface_2)
                             .child(div().text_size(px(13.)).text_color(t.text_secondary).child("Or type this code on the other device:"))
-                            .child(div().font_family(theme::MONO).font_weight(FontWeight::BOLD).text_size(px(28.)).line_height(px(36.)).text_color(t.accent_text).child(w.code.clone()))
+                            .child(div().font_family(theme::mono()).font_weight(FontWeight::BOLD).text_size(px(28.)).line_height(px(36.)).text_color(t.accent_text).child(w.code.clone()))
                             .child(div().text_size(px(12.)).text_color(t.text_muted).child(format!("Server: {}  ·  waiting…", nook_core::server::server_tag(&w.server))))
                             .child(button("stop-wait", "Stop", Kind::Ghost, cx).on_click(cx.listener(|this, _, _, cx| this.stop_waiting(cx)))),
                     );
@@ -1152,6 +1152,8 @@ impl NookApp {
                 .hover(move |s| s.bg(hover_bg))
                 .child(gpui::svg().path(SharedString::from(format!("icons/{glyph}.svg"))).size(px(10.)).text_color(normal).group_hover(group, move |s| s.text_color(lit)))
         };
+        // An X11 desktop that cannot leave the frame to the app puts its own buttons on it.
+        let framed = cfg!(target_os = "linux") && matches!(window.window_decorations(), gpui::Decorations::Server);
         div()
             .id("title-bar")
             .relative()
@@ -1173,6 +1175,20 @@ impl NookApp {
                         window.titlebar_double_click();
                     }
                 });
+                // Linux has no strip of its own to drag by: the first move with the button down takes
+                // the window along.
+                #[cfg(target_os = "linux")]
+                let drag = drag
+                    .on_mouse_move(|e, window, _| {
+                        if e.pressed_button == Some(gpui::MouseButton::Left) {
+                            window.start_window_move();
+                        }
+                    })
+                    .on_click(|e, window, _| {
+                        if e.click_count() == 2 {
+                            window.zoom_window();
+                        }
+                    });
                 drag
             })
             // A Mac's own close, minimize and zoom buttons sit at the left, so the mark does not.
@@ -1220,7 +1236,7 @@ impl NookApp {
                     )
                 }
             })
-            .children((!cfg!(target_os = "macos")).then(|| {
+            .children((!cfg!(target_os = "macos") && !framed).then(|| {
                 div()
                     .relative()
                     .h_full()
@@ -1408,7 +1424,7 @@ impl NookApp {
                     let link = room_link(&space.secret, space.locked, &space.server, &pass);
                     let copy = link.clone();
                     card = card
-                        .child(div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(t.surface_2).text_size(px(13.)).font_family(theme::MONO).child(link))
+                        .child(div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(t.surface_2).text_size(px(13.)).font_family(theme::mono()).child(link))
                         .when(space.locked, |c| c.child(div().text_size(px(13.)).text_color(t.text_muted).child("They'll need the password too: send it another way.")))
                         .child(button("copy-link", "Copy link", Kind::Accent, cx).on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
@@ -1561,6 +1577,35 @@ fn person_doing(said: &serde_json::Map<String, serde_json::Value>, t: &crate::th
 fn my_avatar(avatars: &std::collections::HashMap<String, String>, me: &str) -> String {
     // As the web app: the picture you chose here first, then the one a space has for you.
     nook_core::store::store().get("nook.avatar.v1").unwrap_or_else(|| avatars.get(me).cloned().unwrap_or_default())
+}
+
+/// The edges the window is resized by, on Linux, where the app draws its own frame.
+#[cfg(target_os = "linux")]
+pub fn window_edges(window: &Window) -> Option<impl IntoElement> {
+    use gpui::{CursorStyle, ResizeEdge};
+    if window.is_maximized() || window.is_fullscreen() || matches!(window.window_decorations(), gpui::Decorations::Server) {
+        return None;
+    }
+    let (thin, corner) = (px(5.), px(12.));
+    let edge = |name: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
+        div().id(name).absolute().occlude().cursor(cursor).on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            window.start_window_resize(edge);
+        })
+    };
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .child(edge("edge-t", ResizeEdge::Top, CursorStyle::ResizeUpDown).top_0().left_0().right_0().h(px(3.)))
+            .child(edge("edge-b", ResizeEdge::Bottom, CursorStyle::ResizeUpDown).bottom_0().left_0().right_0().h(thin))
+            .child(edge("edge-l", ResizeEdge::Left, CursorStyle::ResizeLeftRight).top_0().bottom_0().left_0().w(thin))
+            .child(edge("edge-r", ResizeEdge::Right, CursorStyle::ResizeLeftRight).top_0().bottom_0().right_0().w(px(3.)))
+            .child(edge("edge-tl", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight).top_0().left_0().size(px(6.)))
+            .child(edge("edge-tr", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft).top_0().right_0().size(px(4.)))
+            .child(edge("edge-bl", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft).bottom_0().left_0().size(corner))
+            .child(edge("edge-br", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight).bottom_0().right_0().size(corner)),
+    )
 }
 
 /// Back from maximized to the size it was: gpui only maximizes.

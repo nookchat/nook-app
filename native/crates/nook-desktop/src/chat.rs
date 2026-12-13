@@ -14,7 +14,7 @@ use nook_core::words::known_names;
 use crate::app::{Dialog, NookApp};
 use crate::select::{list_mark, plain_piece, shown_words, Area, Piece};
 use crate::format::{only_emoji, preview, Block, Mark, Reader, Rich};
-use crate::theme::{theme, Theme, DISPLAY, MONO};
+use crate::theme::{theme, Theme, DISPLAY};
 use crate::widgets::{avatar, clock, day, icon, icon_button};
 
 const QUICK: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
@@ -1066,7 +1066,7 @@ impl NookApp {
                 .bg(t.surface_2)
                 .border_1()
                 .border_color(t.border)
-                .font_family(MONO)
+                .font_family(crate::theme::mono())
                 .text_size(px(13.))
                 .line_height(px(19.))
                 .overflow_x_scroll()

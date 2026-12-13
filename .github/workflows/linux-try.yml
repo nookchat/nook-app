@@ -1,0 +1,78 @@
+name: linux try
+on:
+  push:
+    branches: [native-linux]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: ${{ !contains(github.event.head_commit.message, 'use-run=') }}
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libasound2-dev libfontconfig-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev
+          rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked -p nook-desktop --bins update
+      - run: cargo build --locked -p nook-desktop
+      - run: |
+          installer/linux/bundle.sh target/debug/nook out
+          strip --strip-debug -o out/nook-sym target/debug/nook
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: app
+          path: native/out/
+  mac:
+    if: ${{ contains(github.event.head_commit.message, 'with-mac') }}
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --locked -p nook-desktop
+      - run: |
+          mkdir data; NOOK_DATA_DIR=$PWD/data NOOK_LOG=info target/debug/nook > said.txt 2>&1 & pid=$!
+          sleep 20
+          { kill -0 $pid && echo alive || echo gone; head -c 1000 said.txt; { grep -iE 'font|WARN|ERROR' data/nook.log || ls data; } | cut -c1-300 | tail -20; } > rep.txt 2>&1
+          echo "::notice title=mac::$(tr '\n' '|' < rep.txt)"; kill $pid || true
+  look:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'failure' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: from
+        run: |
+          run=$(git log -1 --format=%B | grep -oP 'use-run=\K\d+' || echo "$GITHUB_RUN_ID"); echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: app
+          path: try
+          run-id: ${{ steps.from.outputs.run }}
+          github-token: ${{ github.token }}
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb xdotool imagemagick mesa-vulkan-drivers libvulkan1 vulkan-tools x11-xserver-utils x11-utils openbox picom gdb libxkbcommon-x11-0 libasound2t64
+      - run: bash try/try.sh Nook-Native-linux-x64.AppImage
+      - run: |
+          cd try/shots
+          for f in *.png; do convert "$f" -resize 760x -quality 35 "${f%.png}.jpg"; base64 -w0 "${f%.png}.jpg" | fold -w 3800 > "${f%.png}.txt"; echo >> "${f%.png}.txt"; done; wc -c *.jpg
+      - run: cd try/shots; n=0; head -9 win.txt | while read -r l; do n=$((n+1)); echo "::notice title=win.$n::$l"; done
+      - run: cd try/shots; n=0; head -9 desk.txt | while read -r l; do n=$((n+1)); echo "::notice title=desk.$n::$l"; done
+      - run: cd try/shots; n=0; head -9 cube.txt | while read -r l; do n=$((n+1)); echo "::notice title=cube.$n::$l"; done
+      - run: cd try/shots; n=0; head -9 desk-max.txt | while read -r l; do n=$((n+1)); echo "::notice title=desk-max.$n::$l"; done

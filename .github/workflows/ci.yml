@@ -72,7 +72,73 @@ jobs:
           set -o pipefail
           cargo test --locked -p nook-desktop -p nook-core --lib --bins 2>&1 | tee ../build.log
       - name: Nook.app
-        run: installer/mac/bundle.sh 0.0.0 target/debug/nook target/mac
+        run: |
+          set -o pipefail
+          # A debug build is some gigabytes: without room for the disk image, hdiutil fails.
+          strip -o target/nook target/debug/nook
+          rm -rf target/debug
+          installer/mac/bundle.sh 0.0.0 target/nook target/mac 2>&1 | tee ../build.log
+      - name: What failed
+        if: failure()
+        run: |
+          [ -f ../build.log ] || exit 0
+          python3 - <<'PY'
+          import re
+          text = open('../build.log', encoding='utf-8', errors='replace').read()
+          blocks = re.findall(r'^(?:error|thread .* panicked|---- ).*?(?=^\S|\Z)', text, re.M | re.S)
+          for b in blocks[:10]:
+              b = b.strip()[:3000].replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+              print('::error::' + b)
+          if not blocks:
+              tail = text[-3000:].replace('%', '%25').replace('\n', '%0A')
+              print('::error::' + tail)
+          PY
+
+  # The native app on Linux: it builds, its tests pass, and the AppImage made from it opens a
+  # window. On the oldest Ubuntu there is, as an AppImage runs on that system's age and newer.
+  native-linux:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: What it is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb xdotool mesa-vulkan-drivers libvulkan1 libasound2-dev libfontconfig-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev
+          rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: |
+          set -o pipefail
+          cargo build --locked -p nook-desktop 2>&1 | tee ../build.log
+      - name: Test
+        run: |
+          set -o pipefail
+          cargo test --locked -p nook-desktop -p nook-core --lib --bins 2>&1 | tee ../build.log
+      - name: AppImage
+        run: |
+          set -o pipefail
+          installer/linux/bundle.sh target/debug/nook out 2>&1 | tee ../build.log
+      - name: It opens a window
+        env:
+          NOOK_DATA_DIR: ${{ runner.temp }}/nook
+          RUST_LOG: warn
+        run: |
+          xvfb-run -s '-screen 0 1400x900x24' bash -c '
+            out/Nook-Native-linux-x64.AppImage --appimage-extract-and-run > ../build.log 2>&1 & app=$!
+            for i in $(seq 60); do
+              sleep 1
+              xdotool search --onlyvisible --name "^Nook$" && break
+              kill -0 $app || { echo "thread it stopped by itself panicked" >> ../build.log; cat ../build.log; exit 1; }
+            done
+            xdotool search --onlyvisible --name "^Nook$" || { cat ../build.log; exit 1; }
+            sleep 5
+            kill -0 $app || { cat ../build.log; exit 1; }
+            kill $app'
       - name: What failed
         if: failure()
         run: |

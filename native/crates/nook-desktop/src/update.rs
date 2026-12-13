@@ -6,6 +6,9 @@
 //!
 //! On a Mac the release carries the whole app as Nook-Native-mac.zip, and the new Nook.app takes
 //! the place of the old one the same way: the old steps aside as Nook.app.old.
+//!
+//! On Linux the app is one AppImage, Nook-Native-linux-x64.AppImage, swapped as the exe is. Run any
+//! other way (out of a package, or built by hand) it leaves itself alone.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,8 +20,10 @@ use sha2::{Digest, Sha256};
 const LATEST: &str = "https://api.github.com/repos/nookchat/nook-app/releases/latest";
 /// The page a person goes to when the exe cannot be swapped here.
 pub const RELEASES: &str = "https://github.com/nookchat/nook-app/releases/latest";
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const ASSET: &str = "Nook-Native-x64.exe";
+#[cfg(target_os = "linux")]
+const ASSET: &str = "Nook-Native-linux-x64.AppImage";
 #[cfg(target_os = "macos")]
 const ASSET: &str = "Nook-Native-mac.zip";
 const SUMS: &str = "SHA256SUMS.txt";
@@ -50,7 +55,7 @@ pub fn current() -> &'static str {
 pub fn start() {
     let Ok(exe) = std::env::current_exe() else { return };
     let Some(exe) = installed(&exe) else {
-        log::info!("update: not in an app bundle, so no updates");
+        log::info!("update: not in an app bundle or AppImage, so no updates");
         return;
     };
     remove_old(&exe);
@@ -71,8 +76,8 @@ pub fn start() {
     });
 }
 
-/// What an update replaces: the exe, or on a Mac the Nook.app it runs in.
-#[cfg(not(target_os = "macos"))]
+/// What an update replaces: the exe, on a Mac the Nook.app it runs in, on Linux the AppImage.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn installed(exe: &Path) -> Option<PathBuf> {
     Some(exe.to_path_buf())
 }
@@ -84,9 +89,31 @@ fn installed(exe: &Path) -> Option<PathBuf> {
     (bundle.extension().is_some_and(|e| e == "app")).then(|| bundle.to_path_buf())
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The running exe is inside the AppImage, which is mounted read only: the file itself is named
+/// by what started it. Another AppImage's name, handed down to a Nook it started, does not count.
+#[cfg(target_os = "linux")]
+fn installed(exe: &Path) -> Option<PathBuf> {
+    let mounted = PathBuf::from(std::env::var_os("APPDIR")?);
+    let file = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    (exe.starts_with(&mounted) && file.is_file()).then_some(file)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn old_path(exe: &Path) -> PathBuf {
     exe.with_extension("exe.old")
+}
+
+/// Added to the whole name: an AppImage may be kept under any name, with a version in it.
+#[cfg(target_os = "linux")]
+fn old_path(file: &Path) -> PathBuf {
+    beside(file, ".old")
+}
+
+#[cfg(target_os = "linux")]
+fn beside(file: &Path, end: &str) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
 }
 
 #[cfg(target_os = "macos")]
@@ -190,9 +217,17 @@ fn swap(bundle: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// The new exe beside the old, the old aside, the new in its place. Undone if a step fails.
 #[cfg(not(target_os = "macos"))]
 fn swap(exe: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(not(target_os = "linux"))]
     let fresh = exe.with_extension("exe.new");
+    #[cfg(target_os = "linux")]
+    let fresh = beside(exe, ".new");
     let old = old_path(exe);
     std::fs::write(&fresh, bytes)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
+    }
     let _ = std::fs::remove_file(&old);
     if let Err(err) = std::fs::rename(exe, &old) {
         let _ = std::fs::remove_file(&fresh);
@@ -242,5 +277,23 @@ mod tests {
         assert!(newer("1.0.0", "0.9.99"));
         assert!(!newer("0.3.26", "0.3.26"));
         assert!(!newer("0.3.25", "0.3.26"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_is_swapped_under_its_own_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("nook-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("My Nook 0.3.AppImage");
+        std::fs::write(&file, b"old").unwrap();
+        super::swap(&file, b"new").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o755);
+        let old = dir.join("My Nook 0.3.AppImage.old");
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
+        super::remove_old(&file);
+        assert!(!old.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
