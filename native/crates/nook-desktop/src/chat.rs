@@ -33,6 +33,8 @@ pub struct RowContext {
     pub auth: Arc<nook_core::log::Authority>,
     pub server: String,
     pub room: String,
+    /// The channel is marked NSFW: pictures are blurred until somebody clicks one.
+    pub nsfw: bool,
 }
 
 impl NookApp {
@@ -42,7 +44,7 @@ impl NookApp {
         let (title, topic, may_talk, row) = {
             let chat = space.chat.lock();
             let names = chat.log.names();
-            let row = RowContext {
+            let mut row = RowContext {
                 me: chat.me.clone(),
                 names: Arc::new(known_names(&names)),
                 avatars: chat.log.avatars(),
@@ -52,11 +54,13 @@ impl NookApp {
                 auth: chat.log.authority(),
                 server: space.server.clone(),
                 room: space.room.id.clone(),
+                nsfw: false,
             };
             if let Some(other) = channel.strip_prefix('@') {
                 (names.get(other).cloned().unwrap_or_else(|| "Someone".into()), String::new(), true, row)
             } else {
                 let info = chat.log.channel_list(false).into_iter().find(|c| c.name == channel);
+                row.nsfw = info.as_ref().is_some_and(|c| c.nsfw);
                 let title = info.as_ref().map(|c| if c.label.is_empty() { c.name.clone() } else { c.label.clone() }).unwrap_or_else(|| channel.to_string());
                 (title, info.map(|c| c.topic).unwrap_or_default(), chat.log.may_talk(&chat.me, channel), row)
             }
@@ -364,17 +368,19 @@ impl NookApp {
                 }
                 body = body.child(content);
             }
+            // The message these pictures are hidden in, until a click on one shows them all.
+            let veiled = (row.nsfw && !self.unveiled.contains(&id)).then_some(id.as_str());
             // Every picture and video of the message, for the viewer to step through.
             let viewable = crate::viewer::items_of(&row.server, &row.room, &m.files, &pictures);
             for (n, src) in pictures.iter().enumerate() {
-                body = body.child(self.render_web_picture(&id, n, src, &viewable, &t, cx));
+                body = body.child(self.render_web_picture(&id, n, src, &viewable, veiled, &t, cx));
             }
             let media: Vec<&nook_core::clean::Attachment> = m.files.iter().filter(|f| f.is_image() || f.is_video()).collect();
             let (most_w, most_h) = if media.len() == 1 { (440., 340.) } else { (260., 220.) };
             if !media.is_empty() {
                 let mut tiles = div().flex().flex_wrap().gap(px(4.)).mt(px(4.));
                 for (k, f) in media.iter().enumerate() {
-                    tiles = tiles.child(self.render_tile(f, row, most_w, most_h, &viewable, pictures.len() + k, &t, cx));
+                    tiles = tiles.child(self.render_tile(f, row, most_w, most_h, &viewable, pictures.len() + k, veiled, &t, cx));
                 }
                 body = body.child(tiles);
             }
@@ -409,7 +415,7 @@ impl NookApp {
             if !m.text.is_empty() && m.poll.is_none() {
                 if let Some(link) = first_link(&m.text).filter(|l| !pictures.contains(l)) {
                     if let Some(Some(card)) = crate::media::card(&row.server, &link) {
-                        body = body.child(self.render_card(&id, &link, &card, &t, cx));
+                        body = body.child(self.render_card(&id, &link, &card, veiled, &t, cx));
                     }
                 }
             }
@@ -681,13 +687,26 @@ impl NookApp {
         row
     }
 
+    /// Shows the pictures of a message in a channel marked NSFW, here only.
+    fn unveil(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.unveiled.insert(id.to_string());
+        cx.notify();
+    }
+
     /// A picture or a video sent as a file: the picture itself, or the video's first frame.
     #[allow(clippy::too_many_arguments)]
-    fn render_tile(&mut self, f: &nook_core::clean::Attachment, row: &RowContext, most_w: f32, most_h: f32, viewable: &[crate::viewer::ViewItem], at: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tile(&mut self, f: &nook_core::clean::Attachment, row: &RowContext, most_w: f32, most_h: f32, viewable: &[crate::viewer::ViewItem], at: usize, veiled: Option<&str>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (w, h) = crate::media::fit(f.w, f.h, most_w, most_h);
-        let shown = if f.is_image() { Some(crate::media::file(&row.server, &row.room, f)) } else { crate::media::poster(&row.server, &row.room, f) };
+        let thumb = f.thumb.as_deref().and_then(crate::widgets::picture);
+        // Hidden, the small picture that came with the message is enough to blur.
+        let shown = match &thumb {
+            Some(_) if veiled.is_some() => None,
+            _ if f.is_image() => Some(crate::media::file(&row.server, &row.room, f)),
+            _ => crate::media::poster(&row.server, &row.room, f),
+        };
         let items = viewable.to_vec();
         let video = f.is_video();
+        let hidden = veiled.map(str::to_string);
         let mut tile = div()
             .id(SharedString::from(format!("tile-{}", f.id)))
             .relative()
@@ -699,13 +718,23 @@ impl NookApp {
             .border_1()
             .border_color(t.border)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| this.open_viewer(items.clone(), at, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| match &hidden {
+                Some(id) => this.unveil(id, cx),
+                None => this.open_viewer(items.clone(), at, window, cx),
+            }));
+        if veiled.is_some() {
+            let picture = match shown {
+                Some(crate::media::Media::Ready(image)) => Some(image),
+                _ => thumb,
+            };
+            return tile.child(veil(picture.and_then(|p| crate::media::veil(&p)), w, 13.)).into_any_element();
+        }
         match shown {
-            Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
             Some(crate::media::Media::Failed) => tile = tile.child(div().size_full().flex().items_center().justify_center().text_size(px(12.)).text_color(t.text_muted).child("Could not open")),
             _ => {
-                if let Some(thumb) = f.thumb.as_deref().and_then(crate::widgets::picture) {
-                    tile = tile.child(img(thumb).size_full().object_fit(ObjectFit::Cover).opacity(0.6));
+                if let Some(thumb) = thumb {
+                    tile = tile.child(img(thumb).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover).opacity(0.6));
                 }
             }
         }
@@ -722,17 +751,25 @@ impl NookApp {
     }
 
     /// A picture from a link in the text, or a clip playing by itself, silent and looping.
-    fn render_web_picture(&mut self, id: &str, n: usize, src: &str, viewable: &[crate::viewer::ViewItem], t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_web_picture(&mut self, id: &str, n: usize, src: &str, viewable: &[crate::viewer::ViewItem], veiled: Option<&str>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let tag = crate::media::size_tag(src);
         let clip = nook_core::pictures::is_clip(src);
         let shown = if clip { None } else { Some(crate::media::web(src)) };
-        let (frame, clip_failed) = if clip { self.clip_frame(src) } else { (None, false) };
+        // A hidden clip plays only until its first frame is there to blur.
+        let mut clip_veil = if clip && veiled.is_some() { crate::media::clip_veil(src) } else { None };
+        let (frame, clip_failed) = if clip && clip_veil.is_none() { self.clip_frame(src) } else { (None, false) };
+        if let (Some(_), Some(frame)) = (veiled, &frame) {
+            crate::media::veil_clip(src, frame);
+            clip_veil = crate::media::clip_veil(src);
+        }
         let natural = match &shown {
             Some(crate::media::Media::Ready(image)) => image_size(image).or(tag),
-            _ => frame.as_ref().map(|f| { let s = f.size(0); (s.width.0 as u32, s.height.0 as u32) }).or(tag),
+            _ => frame.as_ref().map(|f| { let s = f.size(0); (s.width.0 as u32, s.height.0 as u32) }).or(clip_veil.as_ref().map(|v| v.size)).or(tag),
         };
         let (w, h) = crate::media::fit(natural.map(|s| s.0), natural.map(|s| s.1), 320., 240.);
         let items = viewable.to_vec();
+        let hidden = veiled.map(str::to_string);
         let mut tile = div()
             .id(SharedString::from(format!("pic-{id}-{n}")))
             .relative()
@@ -743,13 +780,23 @@ impl NookApp {
             .overflow_hidden()
             .bg(t.surface_1)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| this.open_viewer(items.clone(), n, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| match &hidden {
+                Some(id) => this.unveil(id, cx),
+                None => this.open_viewer(items.clone(), n, window, cx),
+            }));
+        if veiled.is_some() {
+            let picture = match shown {
+                Some(crate::media::Media::Ready(image)) => crate::media::veil(&image),
+                _ => clip_veil.and_then(|v| v.image),
+            };
+            return tile.child(veil(picture, w, 14.)).into_any_element();
+        }
         match shown {
-            Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
             Some(crate::media::Media::Failed) => tile = tile.child(div().size_full().flex().items_center().justify_center().p(px(8.)).text_size(px(12.)).text_color(t.text_muted).child("Could not open the picture")),
             Some(crate::media::Media::Loading) => {}
             None => match frame {
-                Some(frame) => tile = tile.child(img(gpui::ImageSource::Render(frame)).size_full().object_fit(ObjectFit::Cover)),
+                Some(frame) => tile = tile.child(img(gpui::ImageSource::Render(frame)).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
                 None if clip_failed => {
                     tile = tile.border_1().border_color(t.border).child(div().absolute().inset_0().flex().items_center().justify_center().child(div().size(px(52.)).rounded(px(26.)).bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().child(icon("play", 22., gpui::white()))));
                 }
@@ -760,7 +807,7 @@ impl NookApp {
     }
 
     /// The card the server made for a link: the site, the title, the words and a picture.
-    fn render_card(&mut self, id: &str, link: &str, card: &nook_core::files::LinkPreview, t: &Theme, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_card(&mut self, id: &str, link: &str, card: &nook_core::files::LinkPreview, veiled: Option<&str>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let host = url::Url::parse(link).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default();
         let site_name = if card.site.is_empty() { host } else { card.site.clone() };
         let icon_pic = (!card.icon.is_empty()).then(|| crate::media::web(&card.icon));
@@ -831,6 +878,8 @@ impl NookApp {
                     _ => ready.as_ref().and_then(|i| image_size(i)).map(|(w, h)| h as f32 / w as f32).unwrap_or(1.0 / 1.91),
                 };
                 let height = (410.0 * ratio).min(300.0);
+                let hidden = veiled.map(str::to_string);
+                let (ready, cover) = if veiled.is_some() { (None, Some(veil(ready.and_then(|i| crate::media::veil(&i)), 410., 6.))) } else { (ready, None) };
                 frame = frame.child(
                     div()
                         .id(SharedString::from(format!("card-hero-{id}")))
@@ -842,9 +891,28 @@ impl NookApp {
                         .overflow_hidden()
                         .bg(t.surface_2)
                         .cursor_pointer()
-                        .children(ready.map(|i| img(i).size_full().object_fit(ObjectFit::Cover)))
-                        .when(card.video, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().child(div().size(px(52.)).rounded(px(26.)).bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().child(icon("play", 22., gpui::white())))))
-                        .on_click(move |_, _, cx| cx.open_url(&open2)),
+                        .children(ready.map(|i| img(i).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)))
+                        .children(cover)
+                        .when(card.video && veiled.is_none(), |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().child(div().size(px(52.)).rounded(px(26.)).bg(gpui::black().opacity(0.55)).flex().items_center().justify_center().child(icon("play", 22., gpui::white())))))
+                        .on_click(cx.listener(move |this, _, _, cx| match &hidden {
+                            Some(id) => this.unveil(id, cx),
+                            None => cx.open_url(&open2),
+                        })),
+                );
+            } else if let (Some(i), Some(id)) = (&ready, veiled) {
+                let message = id.to_string();
+                frame = frame.child(
+                    div()
+                        .id(SharedString::from(format!("card-side-{id}")))
+                        .relative()
+                        .size(px(80.))
+                        .flex_none()
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .bg(t.surface_1)
+                        .cursor_pointer()
+                        .child(veil(crate::media::veil(i), 80., 6.))
+                        .on_click(cx.listener(move |this, _, _, cx| this.unveil(&message, cx))),
                 );
             } else if let Some(i) = ready {
                 frame = frame.child(img(i).size(px(80.)).flex_none().rounded(px(6.)).object_fit(ObjectFit::Cover));
@@ -1226,6 +1294,31 @@ fn first_link(text: &str) -> Option<String> {
 }
 
 /// A picture's own size, once it is decoded.
+/// What stands over a picture in a channel marked NSFW: the picture blurred, once that is made,
+/// and what a click does.
+fn veil(blurred: Option<Arc<gpui::Image>>, width: f32, corner: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .children(blurred.map(|i| img(i).size_full().object_fit(ObjectFit::Cover).rounded(px(corner))))
+        .child(
+            div().absolute().inset_0().flex().items_center().justify_center().child(
+                div()
+                    .flex_none()
+                    .px(px(if width < 180. { 7. } else { 12. }))
+                    .py(px(5.))
+                    .rounded(px(14.))
+                    .bg(gpui::black().opacity(0.6))
+                    .text_color(gpui::white())
+                    .text_size(px(12.5))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_nowrap()
+                    .child(if width < 180. { "NSFW" } else { "NSFW · Click to show" }),
+            ),
+        )
+}
+
 pub(crate) fn image_size(image: &Arc<gpui::Image>) -> Option<(u32, u32)> {
     let bytes = image.bytes();
     match image.format() {

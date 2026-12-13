@@ -90,6 +90,8 @@ struct Menu {
     at: Point<Pixels>,
     /// The icon and words of each line, and what it copies.
     lines: Vec<(&'static str, &'static str, String)>,
+    /// The message whose pictures can be hidden again.
+    veil: Option<String>,
 }
 
 #[derive(Default)]
@@ -516,7 +518,7 @@ impl NookApp {
     }
 
     fn select_menu(&mut self, area: Area, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let mut lines = Vec::new();
+        let (mut lines, mut veil) = (Vec::new(), None);
         if let Some(text) = self.picked_text() {
             lines.push(("copy", "Copy", text));
         }
@@ -534,11 +536,12 @@ impl NookApp {
         }
         if area == Area::Chat {
             let under = self.select.under.take();
+            veil = under.clone().filter(|id| self.unveiled.contains(id));
             if let Some(m) = under.and_then(|id| self.by_id.get(&id)).and_then(|i| self.messages.get(*i)).filter(|m| !m.retracted && !m.text.is_empty()) {
                 lines.push(("file", "Copy whole message", m.text.clone()));
             }
         }
-        self.select.menu = (!lines.is_empty()).then_some(Menu { at, lines });
+        self.select.menu = (!lines.is_empty() || veil.is_some()).then_some(Menu { at, lines, veil });
         cx.notify();
     }
 
@@ -561,28 +564,35 @@ impl NookApp {
                 this.select.menu = None;
                 cx.notify();
             }));
+        let line = |glyph: &str, label: &'static str| {
+            div()
+                .id(label)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .h(px(34.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .text_size(px(14.))
+                .cursor_pointer()
+                .hover(move |s| s.bg(t.hover()))
+                .child(icon(glyph, 15., t.text_secondary))
+                .child(label)
+        };
         for (glyph, label, text) in &menu.lines {
             let text = text.clone();
-            card = card.child(
-                div()
-                    .id(*label)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(34.))
-                    .px(px(10.))
-                    .rounded(px(8.))
-                    .text_size(px(14.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(t.hover()))
-                    .child(icon(glyph, 15., t.text_secondary))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        this.select.menu = None;
-                        this.say("Copied.", cx);
-                    })),
-            );
+            card = card.child(line(glyph, label).on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                this.select.menu = None;
+                this.say("Copied.", cx);
+            })));
+        }
+        if let Some(id) = menu.veil.clone() {
+            card = card.child(line("eye-off", "Blur again").on_click(cx.listener(move |this, _, _, cx| {
+                this.unveiled.remove(&id);
+                this.select.menu = None;
+                cx.notify();
+            })));
         }
         Some(deferred(anchored().position(menu.at).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1).into_any_element())
     }

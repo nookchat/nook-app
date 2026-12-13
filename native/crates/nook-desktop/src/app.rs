@@ -108,6 +108,8 @@ pub struct NookApp {
     pub reply: Option<Arc<Message>>,
     pub editing: Option<String>,
     pub open_spoilers: HashSet<(String, usize)>,
+    /// Messages in channels marked NSFW whose pictures somebody here clicked to see.
+    pub unveiled: HashSet<String>,
     pub show_members: bool,
     /// The menu under the space's name is open.
     pub space_menu: bool,
@@ -539,6 +541,7 @@ impl NookApp {
             reply: None,
             editing: None,
             open_spoilers: HashSet::new(),
+            unveiled: HashSet::new(),
             show_members: false,
             space_menu: false,
             stage: Default::default(),

@@ -18,6 +18,11 @@ pub enum Media {
 }
 
 static PICTURES: Lazy<Mutex<HashMap<String, Media>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+/// The blurred picture for each one hidden, by the picture's own id. None while it is made, or
+/// when it could not be: then nothing of the picture is drawn.
+static VEILS: Lazy<Mutex<HashMap<u64, Option<Arc<Image>>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+/// The same for clips, from their first frame, by address, with the size of the clip.
+static CLIP_VEILS: Lazy<Mutex<HashMap<String, ClipVeil>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static CARDS: Lazy<Mutex<HashMap<String, Option<Option<LinkPreview>>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static WAKE: OnceCell<async_channel::Sender<()>> = OnceCell::new();
 
@@ -144,9 +149,88 @@ pub fn size_tag(url: &str) -> Option<(u32, u32)> {
     Some((w.parse().ok()?, h.parse().ok()?))
 }
 
+/// A clip nobody asked to see: its first frame blurred, and its size.
+#[derive(Clone)]
+pub struct ClipVeil {
+    pub image: Option<Arc<Image>>,
+    pub size: (u32, u32),
+}
+
+/// How few pixels a hidden picture is brought down to: too few to make anything out.
+const VEIL_PX: u32 = 24;
+
+/// A picture as it looks in a channel marked NSFW until somebody clicks it: soft colours, with
+/// nothing in them to make out.
+fn blurred(picture: &image::DynamicImage) -> Option<Arc<Image>> {
+    use image::imageops::{blur, resize, FilterType};
+    let small = picture.resize(VEIL_PX, VEIL_PX, FilterType::Triangle).to_rgba8();
+    let mut soft = blur(&small, 2.0);
+    for p in soft.pixels_mut() {
+        let grey = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+        for c in 0..3 {
+            p[c] = (grey + (p[c] as f32 - grey) * 0.6).round() as u8;
+        }
+    }
+    // Made large again here: the window's own stretching would show the few pixels as squares.
+    let large = resize(&soft, soft.width() * 12, soft.height() * 12, FilterType::CatmullRom);
+    let mut png = Vec::new();
+    large.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+}
+
+/// The blurred copy of a picture, made in the background. None until it is there, and for a
+/// picture that cannot be read.
+pub fn veil(picture: &Arc<Image>) -> Option<Arc<Image>> {
+    let id = picture.id();
+    {
+        let mut all = VEILS.lock();
+        if let Some(found) = all.get(&id) {
+            return found.clone();
+        }
+        all.insert(id, None);
+    }
+    let picture = picture.clone();
+    std::thread::spawn(move || {
+        let made = image::load_from_memory(picture.bytes()).ok().and_then(|p| blurred(&p));
+        VEILS.lock().insert(id, made);
+        wake();
+    });
+    None
+}
+
+/// The blurred first frame of a clip, once it has been made.
+pub fn clip_veil(url: &str) -> Option<ClipVeil> {
+    CLIP_VEILS.lock().get(url).cloned()
+}
+
+/// Keeps a clip's frame blurred. Frames come as blue, green, red.
+pub fn veil_clip(url: &str, frame: &gpui::RenderImage) {
+    let size = frame.size(0);
+    let size = (size.width.0 as u32, size.height.0 as u32);
+    let picture = frame.as_bytes(0).and_then(|bytes| {
+        let mut bytes = bytes.to_vec();
+        bytes.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+        image::RgbaImage::from_raw(size.0, size.1, bytes)
+    });
+    let image = picture.and_then(|p| blurred(&image::DynamicImage::ImageRgba8(p)));
+    CLIP_VEILS.lock().insert(url.to_string(), ClipVeil { image, size });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_picture_has_nothing_to_make_out() {
+        // Black and white squares of 20: as sharp as a picture gets.
+        let sharp = image::RgbaImage::from_fn(400, 200, |x, y| if (x / 20 + y / 20) % 2 == 0 { image::Rgba([255, 255, 255, 255]) } else { image::Rgba([0, 0, 0, 255]) });
+        let made = blurred(&image::DynamicImage::ImageRgba8(sharp)).unwrap();
+        let soft = image::load_from_memory(made.bytes()).unwrap().to_rgba8();
+        assert_eq!((soft.width(), soft.height()), (288, 144));
+        let (least, most) = soft.pixels().fold((255, 0), |(l, m), p| (l.min(p[0]), m.max(p[0])));
+        // From 255 down to a third at most, and that at the corners.
+        assert!(most - least < 85, "{least} to {most}");
+    }
 
     #[test]
     fn fits_and_reads_tags() {

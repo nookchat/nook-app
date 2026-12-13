@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-13-4',
+    title: 'NSFW pictures stay blurred in the small app',
+    items: [
+      'In a channel marked NSFW, pictures, videos and GIFs are blurred until you click one.',
+      'Right-click the message and pick Blur again to hide them.',
+    ],
+  },
+  {
     id: '2026-12-13-3',
     title: 'Copy any text in the small app',
     items: [
