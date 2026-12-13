@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    div, img, list, ObjectFit, prelude::*, px, AnyElement, App, ClipboardItem, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, SharedString, StrikethroughStyle, StyledText, UnderlineStyle,
+    canvas, div, img, list, ObjectFit, prelude::*, px, AnyElement, App, ClipboardItem, Context, FontStyle, FontWeight, HighlightStyle, InteractiveText, SharedString, StrikethroughStyle, StyledText, UnderlineStyle,
     Window,
 };
 use nook_core::log::Message;
@@ -70,7 +70,6 @@ impl NookApp {
         if self.composer.read(cx).placeholder_text() != placeholder {
             self.composer.update(cx, |c, cx| c.set_placeholder(placeholder.clone(), cx));
         }
-        let names = row.names.clone();
         div()
             .flex()
             .flex_col()
@@ -149,14 +148,16 @@ impl NookApp {
                     .text_color(t.text_muted)
                     .when(!typing.is_empty(), |d| d.child(format!("{}…", crate::typing::words(&typing))))
             })
-            .child(self.render_composer(&names, composer_focused, may_talk, cx))
+            .child(self.render_composer(&row, composer_focused, may_talk, cx))
     }
 
-    fn render_composer(&mut self, names: &[(String, String)], focused: bool, may_talk: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_composer(&mut self, row: &RowContext, focused: bool, may_talk: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        self.tag_box(false, &row.names, &row.auth, cx);
+        let suggest = self.render_suggest(false, focused, cx);
         let direct_here = self.space().is_some_and(|s| self.channel_in(&s).starts_with('@'));
         let above: Option<AnyElement> = if let Some(m) = &self.reply {
-            let p = preview(&m.text, names);
+            let p = preview(&m.text, &row.names, Some(&row.auth));
             Some(
                 div()
                     .flex()
@@ -234,7 +235,7 @@ impl NookApp {
                         .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.open_clips(cx))))
                         .when(!direct_here, |d| d.child(tool("poll", "poll", 20.).on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
                         // A narrow chat puts the buttons on the right under what you type.
-                        .child(div().flex_1().min_w(px(110.)).py(px(11.)).px(px(4.)).child(self.composer.clone()))
+                        .child(div().relative().flex_1().min_w(px(110.)).py(px(11.)).px(px(4.)).child(self.composer.clone()).children(suggest))
                         .child(div().ml_auto().flex_none().flex().items_end().gap(px(2.)).child(
                             div()
                                 .id("gif")
@@ -327,7 +328,7 @@ impl NookApp {
         let mut body = div().flex().flex_col().flex_1().min_w_0();
         if let Some(target) = m.reply_to.as_ref() {
             let target = self.by_id.get(target).and_then(|i| self.messages.get(*i)).cloned();
-            body = body.child(self.render_reply_line(target.as_ref(), &row.names, &t, cx));
+            body = body.child(self.render_reply_line(target.as_ref(), row, &t, cx));
         }
         if !grouped {
             body = body.child(
@@ -352,7 +353,7 @@ impl NookApp {
             if !only_files && !(pictures.len() > 0 && beside.is_empty()) {
                 let shown = if pictures.is_empty() { m.text.clone() } else { beside.clone() };
                 let big = only_emoji(&shown);
-                let reader = Reader { names: &row.names, me: &row.me };
+                let reader = Reader { names: &row.names, me: &row.me, auth: Some(&row.auth) };
                 let blocks = reader.blocks(&shown);
                 let mut content = div().flex().flex_col().gap(px(4.)).when(big, |d| d.text_size(px(36.)).line_height(px(44.)));
                 let opened: std::collections::HashSet<usize> = self.open_spoilers.iter().filter(|(mid, _)| *mid == id).map(|(_, n)| *n).collect();
@@ -546,7 +547,9 @@ impl NookApp {
             .border_color(t.border)
             .shadow_md()
             .invisible()
-            .group_hover(group.clone(), |s| s.visible());
+            .group_hover(group.clone(), |s| s.visible())
+            // A press here is not one on the name or link it stands over.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if picker_open {
             bar = bar.visible();
             for e in QUICK {
@@ -917,11 +920,11 @@ impl NookApp {
         cx.notify();
     }
 
-    fn render_reply_line(&self, target: Option<&Arc<Message>>, names: &[(String, String)], t: &Theme, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_reply_line(&self, target: Option<&Arc<Message>>, row: &RowContext, t: &Theme, _cx: &mut Context<Self>) -> AnyElement {
         let Some(target) = target else {
             return div().text_size(px(13.)).text_color(t.text_muted).italic().child("Replying to a message that isn't here").into_any_element();
         };
-        let p = if target.retracted { Rich { text: "deleted message".into(), marks: vec![] } } else { preview(&target.text, names) };
+        let p = if target.retracted { Rich { text: "deleted message".into(), marks: vec![] } } else { preview(&target.text, &row.names, Some(&row.auth)) };
         div()
             .flex()
             .items_center()
@@ -1018,15 +1021,18 @@ impl NookApp {
 
     /// Rich text whose links open, whose mentions open a profile and whose spoilers open on a click.
     fn clickable(&mut self, key: SharedString, rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, message: &str, cx: &mut Context<Self>) -> AnyElement {
+        let padded = pad_mentions(rich);
+        let rich = padded.as_ref().unwrap_or(rich);
         let targets: Vec<(Range<usize>, Mark)> = rich.marks.iter().filter(|(_, m)| matches!(m, Mark::Link(_) | Mark::Mention { .. } | Mark::Spoiler(_))).cloned().collect();
-        let text = rich_styled(rich, t, opened);
+        let text = rich_styled(rich, t, opened, false);
+        let tags = mention_tags(&text, rich, t);
         if targets.is_empty() {
             return text.into_any_element();
         }
         let ranges: Vec<Range<usize>> = targets.iter().map(|(r, _)| r.clone()).collect();
         let view = cx.entity();
         let message = message.to_string();
-        InteractiveText::new(key, text)
+        let text = InteractiveText::new(key, text)
             .on_click(ranges, move |ix, window, cx: &mut App| {
                 let Some((_, mark)) = targets.get(ix) else { return };
                 match mark {
@@ -1046,13 +1052,17 @@ impl NookApp {
                     }
                     _ => {}
                 }
-            })
-            .into_any_element()
+            });
+        match tags {
+            Some(tags) => div().relative().child(tags).child(text).into_any_element(),
+            None => text.into_any_element(),
+        }
     }
 }
 
 /// Rich text as styled runs. Overlapping marks are cut into pieces that each carry them all.
-fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>) -> StyledText {
+/// `behind` gives a mention its own colour behind the words, where no tag is drawn under them.
+fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, behind: bool) -> StyledText {
     let mut cuts: Vec<usize> = vec![0, rich.text.len()];
     for (r, _) in &rich.marks {
         cuts.push(r.start);
@@ -1079,12 +1089,10 @@ fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>
                     Mark::Spoiler(n) if !opened.contains(n) => HighlightStyle { background_color: Some(t.text_primary), color: Some(t.text_primary), ..Default::default() },
                     Mark::Spoiler(_) => HighlightStyle { background_color: Some(t.surface_2), ..Default::default() },
                     Mark::Link(_) => HighlightStyle { color: Some(t.accent_text), underline: Some(UnderlineStyle { thickness: px(1.), color: Some(t.accent_text), wavy: false }), ..Default::default() },
-                    Mark::Mention { key, mine } => HighlightStyle {
-                        color: Some(if *mine { t.accent_text } else { t.name_colour(key) }),
-                        background_color: Some(if *mine { t.accent_soft } else { t.surface_2 }),
-                        font_weight: Some(FontWeight::SEMIBOLD),
-                        ..Default::default()
-                    },
+                    Mark::Mention { mine, colour, .. } => {
+                        let tag = t.tag(colour, *mine);
+                        HighlightStyle { color: Some(tag.ink), background_color: behind.then_some(tag.fill), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }
+                    }
                 };
                 style = style.highlight(add);
             }
@@ -1097,9 +1105,63 @@ fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>
     StyledText::new(SharedString::from(rich.text.clone())).with_highlights(highlights)
 }
 
+/// The same text with room at both ends of each mention, for the tag drawn behind it. None when
+/// it mentions nobody.
+fn pad_mentions(rich: &Rich) -> Option<Rich> {
+    const ROOM: &str = "\u{a0}";
+    let mut names: Vec<Range<usize>> = rich.marks.iter().filter(|(_, m)| matches!(m, Mark::Mention { .. })).map(|(r, _)| r.clone()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    names.sort_by_key(|r| r.start);
+    let mut text = String::with_capacity(rich.text.len() + names.len() * 2 * ROOM.len());
+    let mut from = 0;
+    for r in &names {
+        text.push_str(&rich.text[from..r.start]);
+        text.push_str(ROOM);
+        text.push_str(&rich.text[r.clone()]);
+        text.push_str(ROOM);
+        from = r.end;
+    }
+    text.push_str(&rich.text[from..]);
+    // A mark that starts or ends where a name does takes the room in with it.
+    let moved = |at: usize| at + ROOM.len() * names.iter().map(|r| usize::from(r.start < at) + usize::from(r.end <= at)).sum::<usize>();
+    let marks = rich.marks.iter().map(|(r, m)| (moved(r.start)..moved(r.end), m.clone())).collect();
+    Some(Rich { text, marks })
+}
+
+/// The tags under the names a text mentions, rounded as the web client draws them. Put it before
+/// the text: it is drawn first, from where the text was laid out.
+fn mention_tags(text: &StyledText, rich: &Rich, t: &Theme) -> Option<impl IntoElement + use<>> {
+    let tags: Vec<(Range<usize>, crate::theme::Tag)> = rich
+        .marks
+        .iter()
+        .filter_map(|(r, m)| match m {
+            Mark::Mention { mine, colour, .. } => Some((r.clone(), t.tag(colour, *mine))),
+            _ => None,
+        })
+        .collect();
+    let layout = text.layout().clone();
+    (!tags.is_empty()).then(|| {
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let bounds = layout.bounds();
+                for (range, tag) in &tags {
+                    for b in crate::mentions::tag_boxes(range, '\u{a0}'.len_utf8(), bounds.left(), bounds.right(), layout.line_height(), |at| layout.position_for_index(at)) {
+                        window.paint_quad(crate::mentions::tag_quad(b, tag, 6.));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    })
+}
+
 /// Rich text drawn plainly, for a line over a reply.
 fn rich_text(_key: SharedString, rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, _message: &str) -> StyledText {
-    rich_styled(rich, t, opened)
+    rich_styled(rich, t, opened, true)
 }
 
 fn size_label(bytes: u64) -> String {
@@ -1205,4 +1267,20 @@ fn unused_path(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 /// A voice message, as the apps name them, rather than any other sound file.
 fn f_is_voice(f: &nook_core::clean::Attachment) -> bool {
     f.mime.starts_with("audio/") && nook_media::voice_note::is_voice_message(&f.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn room_round_the_names() {
+        let names = vec![("k".to_string(), "Anil".to_string())];
+        let Block::Para(rich) = Reader { names: &names, me: "", auth: None }.blocks("**hi** @anil, **yo** @anil").remove(0) else { panic!() };
+        let padded = pad_mentions(&rich).unwrap();
+        assert_eq!(padded.text, "hi \u{a0}@Anil\u{a0}, yo \u{a0}@Anil\u{a0}");
+        let words: Vec<&str> = padded.marks.iter().map(|(r, _)| &padded.text[r.clone()]).collect();
+        assert_eq!(words, ["hi", "\u{a0}@Anil\u{a0}", "yo", "\u{a0}@Anil\u{a0}"]);
+        assert!(pad_mentions(&Rich { text: "hi".into(), marks: vec![] }).is_none());
+    }
 }

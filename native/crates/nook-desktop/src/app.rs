@@ -161,6 +161,8 @@ pub struct NookApp {
     pub jump: Option<String>,
     pub search_input: Entity<TextInput>,
     pub thread_composer: Entity<TextInput>,
+    /// The names to pick from over a message box, after an @.
+    pub suggest: Option<crate::mentions::Suggest>,
     /// The emoji picker, while it is open, and what it is for.
     pub emoji_for: Option<crate::emoji::EmojiFor>,
     pub emoji_search: Entity<TextInput>,
@@ -317,6 +319,7 @@ impl NookApp {
             _ => {}
         }));
         subs.push(cx.subscribe_in(&thread_composer, window, |this, _, event: &InputEvent, window, cx| match event {
+            _ if this.on_suggest(true, event, cx) => {}
             InputEvent::Submit => this.send_in_thread(cx),
             InputEvent::Escape => this.close_side(window, cx),
             _ => {}
@@ -539,6 +542,7 @@ impl NookApp {
             jump: None,
             search_input,
             thread_composer,
+            suggest: None,
             emoji_for: None,
             emoji_search,
             emoji_group: 0,
@@ -1355,6 +1359,9 @@ impl NookApp {
     }
 
     fn on_composer(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_suggest(false, event, cx) {
+            return;
+        }
         match event {
             InputEvent::Submit => self.send(window, cx),
             InputEvent::Escape => {

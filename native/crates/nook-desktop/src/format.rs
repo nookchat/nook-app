@@ -4,6 +4,7 @@
 
 use std::ops::Range;
 
+use nook_core::log::Authority;
 use nook_core::words::{find_mentions, EVERYONE};
 use once_cell::sync::Lazy;
 use regex::Regex;
@@ -17,7 +18,12 @@ pub enum Mark {
     /// The spoiler's place in the message, counted in reading order.
     Spoiler(usize),
     Link(String),
-    Mention { key: String, mine: bool },
+    Mention {
+        key: String,
+        mine: bool,
+        /// The colour of their level, or nothing.
+        colour: String,
+    },
 }
 
 /// Text with marks over byte ranges of it. Marks may overlap: bold inside a link.
@@ -50,6 +56,8 @@ const ESCAPABLE: &str = "*_~`|\\";
 pub struct Reader<'a> {
     pub names: &'a [(String, String)],
     pub me: &'a str,
+    /// Who is on which level, for the colours of names mentioned.
+    pub auth: Option<&'a Authority>,
 }
 
 impl Reader<'_> {
@@ -171,7 +179,8 @@ impl Reader<'_> {
             out.text.push('@');
             out.text.push_str(&hit.label);
             let mine = hit.key == self.me || hit.key == EVERYONE;
-            out.marks.push((start..out.text.len(), Mark::Mention { key: hit.key, mine }));
+            let colour = self.auth.map(|a| crate::mentions::colour_of(a, &hit.key).to_string()).unwrap_or_default();
+            out.marks.push((start..out.text.len(), Mark::Mention { key: hit.key, mine, colour }));
             at = hit.at + hit.length;
         }
         if at < raw.len() {
@@ -288,8 +297,8 @@ fn append(out: &mut Rich, inner: Rich) {
 }
 
 /// A message on one line, as it shows over a reply: marks of lines gone, spoilers blacked out.
-pub fn preview(text: &str, names: &[(String, String)]) -> Rich {
-    let reader = Reader { names, me: "" };
+pub fn preview(text: &str, names: &[(String, String)], auth: Option<&Authority>) -> Rich {
+    let reader = Reader { names, me: "", auth };
     let mut out = Rich::default();
     let mut code = false;
     let mut left: isize = 400;
@@ -353,7 +362,7 @@ mod tests {
 
     fn read(text: &str) -> Rich {
         let names = vec![("k1".to_string(), "Ann".to_string())];
-        let r = Reader { names: &names, me: "k1" };
+        let r = Reader { names: &names, me: "k1", auth: None };
         let mut n = 0;
         r.line(text, &mut n)
     }
@@ -384,7 +393,7 @@ mod tests {
     #[test]
     fn blocks() {
         let names = vec![];
-        let r = Reader { names: &names, me: "" };
+        let r = Reader { names: &names, me: "", auth: None };
         let b = r.blocks("# Title\nline one\nline two\n> q\n- a\n- b\n```rs\nfn x()\n```");
         assert!(matches!(b[0], Block::Heading(1, _)));
         assert!(matches!(&b[1], Block::Para(p) if p.text == "line one\nline two"));

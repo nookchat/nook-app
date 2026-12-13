@@ -190,7 +190,7 @@ pub fn consider(space: &Arc<Space>, ids: &[String], shown: bool, looking: Option
                 } else if m.text.is_empty() {
                     files_words(m.files.len())
                 } else {
-                    crate::format::preview(&m.text, &known).text
+                    crate::format::preview(&m.text, &known, None).text
                 };
                 notes.push((format!("{who} in #{} · {space_name}", m.channel), words, Target { room: room.clone(), channel: m.channel.clone() }));
                 continue;
@@ -215,7 +215,7 @@ pub fn consider(space: &Arc<Space>, ids: &[String], shown: bool, looking: Option
                 } else if m.text.is_empty() {
                     files_words(m.files.len())
                 } else {
-                    crate::format::preview(&m.text, &known).text
+                    crate::format::preview(&m.text, &known, None).text
                 };
                 notes.push((who, words, Target { room: room.clone(), channel: here }));
             }

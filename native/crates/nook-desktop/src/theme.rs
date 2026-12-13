@@ -163,10 +163,20 @@ impl Theme {
         mix_srgb(self.warning, self.text_primary, 0.94)
     }
 
+    /// How a name mentioned looks: in the colour of its level, or the accent. Louder for `mine`,
+    /// a mention of the person reading.
+    pub fn tag(&self, level: &str, mine: bool) -> Tag {
+        match (level_hex(level).zip(self.level_colour(level)), mine) {
+            (Some((own, ink)), false) => Tag { ink, fill: own.opacity(0.16), edge: None },
+            (Some((own, ink)), true) => Tag { ink, fill: own.opacity(0.3), edge: Some(own.opacity(0.55)) },
+            (None, false) => Tag { ink: self.accent_text, fill: self.accent_soft, edge: None },
+            (None, true) => Tag { ink: self.on_accent, fill: self.accent, edge: None },
+        }
+    }
+
     /// A level's colour as text: a little of the ink in light, so it reads.
     pub fn level_colour(&self, hex: &str) -> Option<Hsla> {
-        let raw = u32::from_str_radix(hex.trim_start_matches('#'), 16).ok()?;
-        let colour: Hsla = Rgba::from(rgb(raw)).into();
+        let colour = level_hex(hex)?;
         if self.dark {
             return Some(colour);
         }
@@ -175,6 +185,18 @@ impl Theme {
         let mix = |a: f32, b: f32| a * 0.45 + b * 0.55;
         Some(Rgba { r: mix(own.r, ink.r), g: mix(own.g, ink.g), b: mix(own.b, ink.b), a: 1.0 }.into())
     }
+}
+
+/// The colours of a mention.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tag {
+    pub ink: Hsla,
+    pub fill: Hsla,
+    pub edge: Option<Hsla>,
+}
+
+fn level_hex(hex: &str) -> Option<Hsla> {
+    u32::from_str_radix(hex.trim_start_matches('#'), 16).ok().map(c)
 }
 
 pub struct ThemeState {

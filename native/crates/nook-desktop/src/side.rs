@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString, Window};
 use nook_core::log::Message;
 use nook_core::space::Space;
+use nook_core::words::known_names;
 
 use crate::app::NookApp;
 use crate::theme::{theme, DISPLAY};
@@ -137,7 +138,7 @@ impl NookApp {
                 (chat.log.names().get(&m.author).cloned().unwrap_or_else(|| m.name.clone()), chat.log.avatars().get(&m.author).cloned().unwrap_or_default())
             })
             .unwrap_or_default();
-        let words = if m.retracted { "This message was deleted.".to_string() } else { crate::format::preview(&m.text, &[]).text };
+        let words = if m.retracted { "This message was deleted.".to_string() } else { crate::format::preview(&m.text, &[], None).text };
         let files = m.files.len();
         div()
             .id(SharedString::from(format!("side-{}", m.id)))
@@ -252,6 +253,12 @@ impl NookApp {
             (first, chat.log.thread(root))
         };
         let focused = self.thread_composer.read(cx).focus_handle_ref().is_focused(window);
+        let (names, auth) = {
+            let chat = space.chat.lock();
+            (known_names(&chat.log.names()), chat.log.authority())
+        };
+        self.tag_box(true, &names, &auth, cx);
+        let suggest = self.render_suggest(true, focused, cx);
         let mut list = div().id("side-thread").track_scroll(&self.scroll("side-thread")).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().p(px(8.));
         if let Some(first) = &first {
             let target = first.clone();
@@ -266,7 +273,7 @@ impl NookApp {
             .flex()
             .flex_col()
             .child(list)
-            .child(div().p(px(12.)).child(crate::widgets::field_frame(focused, cx).child(div().flex_1().py(px(6.)).child(self.thread_composer.clone()))))
+            .child(div().p(px(12.)).child(crate::widgets::field_frame(focused, cx).child(div().relative().flex_1().py(px(6.)).child(self.thread_composer.clone()).children(suggest))))
             .into_any_element()
     }
 }

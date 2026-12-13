@@ -26,6 +26,7 @@ mod emoji_data;
 mod format;
 mod gif;
 mod media;
+mod mentions;
 mod commands;
 mod cues;
 mod keep_awake;

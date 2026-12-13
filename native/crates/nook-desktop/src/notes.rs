@@ -179,10 +179,10 @@ impl NookApp {
         };
         self.follow_note(&note, cx);
         let text = self.note_editor.read(cx).text().to_string();
-        let (names, me) = {
+        let (names, me, auth) = {
             let chat = space.chat.lock();
             let names: Vec<(String, String)> = chat.log.names().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            (names, chat.me.clone())
+            (names, chat.me.clone(), chat.log.authority())
         };
         // The others in this note, each in their own colour.
         let others: Vec<crate::widgets::input::OtherCursor> = crate::note_cursors::in_note(space, &id, &me)
@@ -205,7 +205,7 @@ impl NookApp {
                 cx.notify();
             });
         }
-        let blocks = Reader { names: &names, me: &me }.blocks(&text);
+        let blocks = Reader { names: &names, me: &me, auth: Some(&auth) }.blocks(&text);
         let mut reading = div().flex().flex_col().gap(px(10.));
         let opened = std::collections::HashSet::new();
         for (bi, block) in blocks.into_iter().enumerate() {

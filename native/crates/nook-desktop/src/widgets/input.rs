@@ -10,7 +10,8 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme::theme;
+use crate::mentions::{tag_boxes, tag_quad};
+use crate::theme::{theme, Tag};
 
 actions!(
     text_input,
@@ -111,6 +112,16 @@ pub enum InputEvent {
     Blurred,
     /// Ctrl-V with a picture on the clipboard and no text: the composer sends it as a file.
     PastedImage,
+    /// A key for the list that is open over the field, while `picking`.
+    Pick(Pick),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pick {
+    Up,
+    Down,
+    Take,
+    Close,
 }
 
 pub struct TextInput {
@@ -137,6 +148,12 @@ pub struct TextInput {
     /// Other people's cursors, as a shared note shows them: a caret in their colour with their
     /// name over it, and their selection.
     pub others: Vec<OtherCursor>,
+    /// A list is open over the field: up, down, enter, tab and escape are for it.
+    pub picking: bool,
+    /// The last change was the person's own, typed or pasted, and not `set_text`.
+    pub by_hand: bool,
+    /// Names mentioned in the text, by their bytes, drawn as tags.
+    pub tags: Vec<(Range<usize>, Tag)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +199,9 @@ impl TextInput {
             goal_x: None,
             disabled: false,
             others: Vec::new(),
+            picking: false,
+            by_hand: false,
+            tags: Vec::new(),
         }
     }
 
@@ -204,6 +224,7 @@ impl TextInput {
 
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.content = text.into();
+        self.by_hand = false;
         let end = self.content.len();
         self.selected_range = end..end;
         self.marked_range = None;
@@ -255,6 +276,7 @@ impl TextInput {
             }
         }
         self.content.replace_range(range.clone(), &text);
+        self.by_hand = true;
         let at = range.start + text.len();
         self.selected_range = at..at;
         self.selection_reversed = false;
@@ -438,10 +460,16 @@ impl TextInput {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.picking {
+            return cx.emit(InputEvent::Pick(Pick::Up));
+        }
         self.vertical(false, false, cx)
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.picking {
+            return cx.emit(InputEvent::Pick(Pick::Down));
+        }
         self.vertical(true, false, cx)
     }
 
@@ -521,7 +549,9 @@ impl TextInput {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        if self.multiline && self.enter_is_newline {
+        if self.picking {
+            cx.emit(InputEvent::Pick(Pick::Take));
+        } else if self.multiline && self.enter_is_newline {
             self.insert("\n", cx);
         } else {
             cx.emit(InputEvent::Submit);
@@ -529,7 +559,9 @@ impl TextInput {
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
-        if self.multiline {
+        if self.picking {
+            cx.emit(InputEvent::Pick(Pick::Take));
+        } else if self.multiline {
             self.insert("\n", cx);
         } else {
             cx.emit(InputEvent::Submit);
@@ -537,10 +569,13 @@ impl TextInput {
     }
 
     fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(InputEvent::Escape);
+        cx.emit(if self.picking { InputEvent::Pick(Pick::Close) } else { InputEvent::Escape });
     }
 
     fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking {
+            return cx.emit(InputEvent::Pick(Pick::Take));
+        }
         cx.emit(InputEvent::Tab);
         cx.propagate();
         let _ = window;
@@ -674,6 +709,7 @@ impl EntityInputHandler for TextInput {
         }
         let range = range_utf16.as_ref().map(|r| self.range_from_utf16(r)).or(self.marked_range.clone()).unwrap_or(self.selected_range.clone());
         self.content.replace_range(range.clone(), new_text);
+        self.by_hand = true;
         self.marked_range = if new_text.is_empty() { None } else { Some(range.start..range.start + new_text.len()) };
         let insertion_start_utf16 = self.offset_to_utf16(range.start);
         let inserted_length_utf16 = new_text.encode_utf16().count();
@@ -711,30 +747,34 @@ struct TextElement {
 struct Prepaint {
     layout: Option<Layout>,
     cursor: Option<PaintQuad>,
+    /// Behind the names mentioned.
+    tags_behind: Vec<PaintQuad>,
     selections: Vec<PaintQuad>,
     /// Other people's selections and carets, and where each name goes.
     others: Vec<PaintQuad>,
     tags: Vec<(Point<Pixels>, Hsla, SharedString)>,
 }
 
-fn runs_for(text: &str, marked: Option<&Range<usize>>, colour: Hsla, window: &Window) -> Vec<TextRun> {
+fn runs_for(text: &str, marked: Option<&Range<usize>>, tags: &[(Range<usize>, Hsla)], colour: Hsla, window: &Window) -> Vec<TextRun> {
     let style = window.text_style();
-    let run = TextRun { len: text.len(), font: style.font(), color: colour, background_color: None, underline: None, strikethrough: None };
-    match marked {
-        Some(m) if m.end <= text.len() => [
-            TextRun { len: m.start, ..run.clone() },
-            TextRun { len: m.end - m.start, underline: Some(UnderlineStyle { color: Some(colour), thickness: px(1.0), wavy: false }), ..run.clone() },
-            TextRun { len: text.len() - m.end, ..run },
-        ]
-        .into_iter()
-        .filter(|r| r.len > 0)
-        .collect(),
-        _ => vec![run],
+    let mut cuts = vec![0, text.len()];
+    cuts.extend(marked.into_iter().chain(tags.iter().map(|(r, _)| r)).flat_map(|r| [r.start, r.end]).filter(|at| text.is_char_boundary(*at)));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let covers = |r: &Range<usize>, a: usize, b: usize| r.start <= a && b <= r.end;
+    let run = |a: usize, b: usize| {
+        let colour = tags.iter().find(|(r, _)| covers(r, a, b)).map_or(colour, |(_, ink)| *ink);
+        let underline = marked.filter(|m| covers(m, a, b)).map(|_| UnderlineStyle { color: Some(colour), thickness: px(1.0), wavy: false });
+        TextRun { len: b - a, font: style.font(), color: colour, background_color: None, underline, strikethrough: None }
+    };
+    if text.is_empty() {
+        return vec![run(0, 0)];
     }
+    cuts.windows(2).map(|w| run(w[0], w[1])).collect()
 }
 
 /// Shapes the text, a hard line at a time, wrapped at the width.
-fn shape(text: &str, colour: Hsla, marked: Option<&Range<usize>>, width: Option<Pixels>, window: &Window) -> (Vec<WrappedLine>, Vec<usize>, Vec<Pixels>, Pixels) {
+fn shape(text: &str, colour: Hsla, marked: Option<&Range<usize>>, tags: &[(Range<usize>, Tag)], width: Option<Pixels>, window: &Window) -> (Vec<WrappedLine>, Vec<usize>, Vec<Pixels>, Pixels) {
     let style = window.text_style();
     let font_size = style.font_size.to_pixels(window.rem_size());
     let line_height = window.line_height();
@@ -744,11 +784,12 @@ fn shape(text: &str, colour: Hsla, marked: Option<&Range<usize>>, width: Option<
     let mut top = px(0.);
     let mut start = 0;
     for part in text.split('\n') {
-        let local_marked = marked.and_then(|m| {
-            let (s, e) = (m.start.max(start), m.end.min(start + part.len()));
+        let local = |r: &Range<usize>| {
+            let (s, e) = (r.start.max(start), r.end.min(start + part.len()));
             (s < e).then(|| s - start..e - start)
-        });
-        let runs = runs_for(part, local_marked.as_ref(), colour, window);
+        };
+        let local_tags: Vec<(Range<usize>, Hsla)> = tags.iter().filter_map(|(r, tag)| Some((local(r)?, tag.ink))).collect();
+        let runs = runs_for(part, marked.and_then(local).as_ref(), &local_tags, colour, window);
         let shaped = window.text_system().shape_text(SharedString::from(part.to_string()), font_size, &runs, width, None).ok().and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)));
         let Some(line) = shaped else { break };
         let height = line.size(line_height).height.max(line_height);
@@ -789,7 +830,7 @@ impl Element for TextElement {
                 AvailableSpace::Definite(w) => Some(w),
                 _ => None,
             });
-            let (_, _, _, height) = shape(&text, colour, None, width, window);
+            let (_, _, _, height) = shape(&text, colour, None, &[], width, window);
             let cap = window.line_height() * most as f32;
             size(width.unwrap_or(px(0.)), height.min(cap))
         });
@@ -802,7 +843,8 @@ impl Element for TextElement {
         let (text, colour) = if for_content { (input.shown(), self.colour) } else { (input.placeholder.to_string(), self.muted) };
         let wrap = if input.multiline { Some(bounds.size.width) } else { None };
         let marked = if input.masked { None } else { input.marked_range.clone() };
-        let (lines, starts, tops, _) = shape(&text, colour, marked.as_ref(), wrap, window);
+        let tags: &[(Range<usize>, Tag)] = if for_content && !input.masked { &input.tags } else { &[] };
+        let (lines, starts, tops, _) = shape(&text, colour, marked.as_ref(), tags, wrap, window);
         let line_height = window.line_height();
         let layout = Layout { lines, starts, tops, bounds, line_height, for_content };
         // Positions come from the layout just made, so a masked field maps bytes of dots.
@@ -842,6 +884,12 @@ impl Element for TextElement {
                 selections.push(fill(Bounds::from_corners(point(origin.x, origin.y + b.y), point(origin.x + b.x, origin.y + b.y + line_height)), self.selection_colour));
             }
         }
+        // A little wider than the words, which keep the width they have as plain text.
+        let tags_behind = tags
+            .iter()
+            .filter(|(r, _)| r.end <= input.content.len())
+            .flat_map(|(r, tag)| tag_boxes(r, 1, px(0.), bounds.size.width, line_height, position).into_iter().map(|b| tag_quad((b + origin).dilate(px(1.)), tag, 4.)))
+            .collect();
         let mut others = Vec::new();
         let mut tags = Vec::new();
         if for_content && !input.masked {
@@ -876,13 +924,16 @@ impl Element for TextElement {
                 tags.push((caret, other.colour, other.name.clone()));
             }
         }
-        Prepaint { layout: Some(layout), cursor, selections, others, tags }
+        Prepaint { layout: Some(layout), cursor, tags_behind, selections, others, tags }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
         let focus_handle = self.input.read(cx).focus_handle.clone();
         window.handle_input(&focus_handle, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let focused = focus_handle.is_focused(window);
+        for quad in prepaint.tags_behind.drain(..) {
+            window.paint_quad(quad);
+        }
         if focused {
             for quad in prepaint.selections.drain(..) {
                 window.paint_quad(quad);
