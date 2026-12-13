@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, Window};
-use nook_core::{book, me, registry, store::store};
+use nook_core::{book, import::NO_ADOPT_KEY, me, registry, store::store};
 
 use crate::app::{Dialog, NookApp};
 use crate::settings::note;
@@ -12,8 +12,6 @@ use crate::widgets::{button, Kind};
 
 /// The name a deleted account leaves in every space, beside what it said there.
 pub const DELETED_NAME: &str = "Deleted user";
-/// Kept through a delete: a fresh start must not take the deleted account back from the Electron app.
-pub const NO_ADOPT_KEY: &str = "nook.no-adopt.v1";
 /// How long the servers have to answer.
 const SERVER_WAIT: Duration = Duration::from_secs(8);
 /// How long the new name has to reach each space before the connections go.
@@ -38,6 +36,20 @@ async fn erase_everywhere() -> Result<(), String> {
         return Err("No server could be reached. Check your connection and try again.".into());
     }
     Ok(())
+}
+
+/// This computer forgets you, and the app starts again at the welcome. It does not take the
+/// account back from the Electron app by itself.
+pub fn forget_here(cx: &mut gpui::App) {
+    book::let_go();
+    registry::stop_all();
+    let theme = store().get(crate::theme::MODE_KEY);
+    store().clear_except(&[]);
+    store().set(NO_ADOPT_KEY, "1");
+    if let Some(theme) = theme {
+        store().set(crate::theme::MODE_KEY, &theme);
+    }
+    crate::update::start_again(cx);
 }
 
 impl NookApp {
@@ -69,14 +81,7 @@ impl NookApp {
             cx.background_executor().timer(ANNOUNCE_WAIT).await;
             // Last, this computer forgets you, as a log out does, and starts again at the welcome.
             let _ = this.update(cx, |_, cx| {
-                registry::stop_all();
-                let theme = store().get(crate::theme::MODE_KEY);
-                store().clear_except(&[]);
-                store().set(NO_ADOPT_KEY, "1");
-                if let Some(theme) = theme {
-                    store().set(crate::theme::MODE_KEY, &theme);
-                }
-                crate::update::start_again(cx);
+                forget_here(cx);
             });
         })
         .detach();

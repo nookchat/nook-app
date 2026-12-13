@@ -74,7 +74,8 @@
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "nsis": {
       "oneClick": true,
-      "perMachine": false
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false
     },
     "protocols": [
       {

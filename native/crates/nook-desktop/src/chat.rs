@@ -12,6 +12,7 @@ use nook_core::space::Space;
 use nook_core::words::known_names;
 
 use crate::app::{Dialog, NookApp};
+use crate::select::{list_mark, plain_piece, shown_words, Area, Piece};
 use crate::format::{only_emoji, preview, Block, Mark, Reader, Rich};
 use crate::theme::{theme, Theme, DISPLAY, MONO};
 use crate::widgets::{avatar, clock, day, icon, icon_button};
@@ -79,7 +80,8 @@ impl NookApp {
             .bg(t.surface_0)
             .child(
                 div()
-                    .min_h(px(52.))
+                    .min_h(px(60.))
+                    .border_b_1().border_color(t.border)
                     .flex_none()
                     .flex()
                     .items_center()
@@ -116,9 +118,8 @@ impl NookApp {
                     .when(!direct, |d| d.child(head_button("head-threads", "thread", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Threads, window, cx)))))
                     .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Pins, window, cx)))))
                     .when(!direct, |d| {
-                        d.child(head_button("members-toggle", "people", cx).on_click(cx.listener(|this, _, _, cx| {
-                            this.side = None;
-                            this.show_members = !this.show_members;
+                        d.child(head_button("members-toggle", "people", cx).when(self.show_members && self.side.is_none(), |d| d.bg(t.accent_soft)).on_click(cx.listener(|this, _, _, cx| {
+                            this.show_members = this.side.take().is_some() || !this.show_members;
                             cx.notify();
                         })))
                     }),
@@ -136,7 +137,7 @@ impl NookApp {
                     .child(div().text_color(t.text_secondary).child(if direct { "Only the two of you can read these." } else { "Nothing here yet: be the first." }))
                     .into_any_element()
             } else {
-                rows.into_any_element()
+                div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(self.select_layer(Area::Chat, cx)).child(rows).into_any_element()
             })
             .child({
                 let typing = crate::typing::who(space, channel);
@@ -214,10 +215,10 @@ impl NookApp {
                 .max_w(px(960.))
                 .flex()
                 .flex_col()
-                .rounded(px(26.))
+                .rounded(px(17.))
                 .bg(t.surface_1)
-                .border_2()
-                .border_color(if focused { t.accent } else { t.surface_2 })
+                .border_1()
+                .border_color(if focused { t.focus_ring } else { t.border })
                 .children(above.map(|a| div().pl(px(10.)).pr(px(6.)).pt(px(4.)).child(a)))
                 .when(!self.outbox.is_empty() || self.uploading > 0, |d| d.child(self.render_outbox(cx)))
                 .child(if let Some(bar) = self.render_voice_bar(cx) { bar } else {
@@ -259,7 +260,7 @@ impl NookApp {
                                 .id("send")
                                 .flex_none()
                                 .size(px(44.))
-                                .rounded(px(22.))
+                                .rounded(px(13.))
                                 .bg(t.accent)
                                 .flex()
                                 .items_center()
@@ -345,13 +346,11 @@ impl NookApp {
         if m.retracted {
             body = body.child(div().italic().text_color(t.text_muted).child("This message was deleted."));
         } else if m.emote {
-            body = body.child(div().italic().text_color(t.text_secondary).child(format!("{} {}", m.name, m.text)));
+            let piece = plain_piece(0, shown_words(m).unwrap_or_default());
+            body = body.child(div().italic().text_color(t.text_secondary).child(self.plain_words(&id, piece, &t)));
         } else {
             let pictures = nook_core::pictures::image_links(&m.text);
-            let beside = pictures.iter().fold(m.text.clone(), |rest, src| rest.replace(src.as_str(), " ")).trim().to_string();
-            let only_files = m.text.trim().is_empty() && !m.files.is_empty();
-            if !only_files && !(pictures.len() > 0 && beside.is_empty()) {
-                let shown = if pictures.is_empty() { m.text.clone() } else { beside.clone() };
+            if let Some(shown) = shown_words(m) {
                 let big = only_emoji(&shown);
                 let reader = Reader { names: &row.names, me: &row.me, auth: Some(&row.auth) };
                 let blocks = reader.blocks(&shown);
@@ -516,13 +515,17 @@ impl NookApp {
             .mx(px(8.))
             .pl(px(8.))
             .pr(px(8.))
-            .pt(px(if grouped { 2. } else { 4. }))
+            .pt(px(if grouped { 2. } else { 7. }))
             .pb(px(if roomy { 10. } else { 2. }))
             .rounded(px(6.))
             .when(m.pinned, |d| d.bg(t.accent_soft.opacity(0.4)))
             .when(mentioned, |d| d.bg(t.accent_soft.opacity(0.7)).border_l_2().border_color(t.accent))
             .when(self.editing.as_deref() == Some(id.as_str()), |d| d.bg(t.accent_soft.opacity(0.5)))
             .hover(move |s| s.bg(t.hover()))
+            .on_mouse_down(gpui::MouseButton::Right, {
+                let id = id.clone();
+                cx.listener(move |this, _, _, _| this.select.under = Some(id.clone()))
+            })
             .child(left)
             .child(body)
             .when(!m.retracted, |d| d.child(self.render_tools(m, &hover_group, row, picker_open, cx)))
@@ -973,7 +976,7 @@ impl NookApp {
     pub(crate) fn render_block(&mut self, id: &str, bi: usize, block: Block, t: &Theme, opened: &std::collections::HashSet<usize>, cx: &mut Context<Self>) -> AnyElement {
         let key = |n: usize| SharedString::from(format!("b-{id}-{bi}-{n}"));
         match block {
-            Block::Para(rich) => self.clickable(key(0), &rich, t, opened, id, cx),
+            Block::Para(rich) => self.clickable(key(0), (bi, 0, String::new()), &rich, t, opened, id, cx),
             Block::Heading(level, rich) => div()
                 .font_family(DISPLAY)
                 .font_weight(FontWeight::BOLD)
@@ -983,7 +986,7 @@ impl NookApp {
                     _ => 17.,
                 }))
                 .line_height(px(28.))
-                .child(self.clickable(key(0), &rich, t, opened, id, cx))
+                .child(self.clickable(key(0), (bi, 0, String::new()), &rich, t, opened, id, cx))
                 .into_any_element(),
             Block::Code { text, .. } => div()
                 .id(key(0))
@@ -999,35 +1002,47 @@ impl NookApp {
                 .text_size(px(13.))
                 .line_height(px(19.))
                 .overflow_x_scroll()
-                .child(text)
+                .child(self.plain_words(id, plain_piece(bi, text), t))
                 .into_any_element(),
             Block::Quote(rows) => {
                 let mut q = div().flex().flex_col().pl(px(12.)).border_l_4().border_color(t.border_strong.opacity(0.5)).text_color(t.text_secondary);
                 for (n, r) in rows.iter().enumerate() {
-                    q = q.child(self.clickable(key(n), r, t, opened, id, cx));
+                    q = q.child(self.clickable(key(n), (bi, n, String::new()), r, t, opened, id, cx));
                 }
                 q.into_any_element()
             }
             Block::List { ordered, items } => {
                 let mut l = div().flex().flex_col().pl(px(6.));
                 for (n, item) in items.iter().enumerate() {
-                    let mark = if ordered { format!("{}.", n + 1) } else { "•".to_string() };
-                    l = l.child(div().flex().gap(px(8.)).child(div().flex_none().min_w(px(16.)).text_color(t.text_muted).child(mark)).child(div().flex_1().min_w_0().child(self.clickable(key(n), item, t, opened, id, cx))));
+                    let mark = list_mark(ordered, n);
+                    l = l.child(div().flex().gap(px(8.)).child(div().flex_none().min_w(px(16.)).text_color(t.text_muted).child(mark.clone())).child(div().flex_1().min_w_0().child(self.clickable(key(n), (bi, n, format!("{mark} ")), item, t, opened, id, cx))));
                 }
                 l.into_any_element()
             }
         }
     }
 
+    /// Plain words that can be picked and copied.
+    pub(crate) fn plain_words(&self, item: &str, piece: Piece, t: &Theme) -> AnyElement {
+        let text = rich_styled(&piece.rich, t, &Default::default(), false, self.picked_in(item, &piece));
+        let layout = text.layout().clone();
+        self.selectable(item, piece, layout, text).into_any_element()
+    }
+
     /// Rich text whose links open, whose mentions open a profile and whose spoilers open on a click.
-    fn clickable(&mut self, key: SharedString, rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, message: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// `place` is its block, its row in that, and what stands before it.
+    #[allow(clippy::too_many_arguments)]
+    fn clickable(&mut self, key: SharedString, place: (usize, usize, String), rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, message: &str, cx: &mut Context<Self>) -> AnyElement {
         let padded = pad_mentions(rich);
         let rich = padded.as_ref().unwrap_or(rich);
         let targets: Vec<(Range<usize>, Mark)> = rich.marks.iter().filter(|(_, m)| matches!(m, Mark::Link(_) | Mark::Mention { .. } | Mark::Spoiler(_))).cloned().collect();
-        let text = rich_styled(rich, t, opened, false);
+        let piece = Piece { block: place.0, row: place.1, lead: place.2, rich: rich.clone() };
+        let text = rich_styled(rich, t, opened, false, self.picked_in(message, &piece));
+        let layout = text.layout().clone();
         let tags = mention_tags(&text, rich, t);
+        let item = message;
         if targets.is_empty() {
-            return text.into_any_element();
+            return self.selectable(item, piece, layout, text).into_any_element();
         }
         let ranges: Vec<Range<usize>> = targets.iter().map(|(r, _)| r.clone()).collect();
         let view = cx.entity();
@@ -1035,6 +1050,10 @@ impl NookApp {
         let text = InteractiveText::new(key, text)
             .on_click(ranges, move |ix, window, cx: &mut App| {
                 let Some((_, mark)) = targets.get(ix) else { return };
+                // The end of a drag over it, not a click on it.
+                if view.read(cx).select.dragged {
+                    return;
+                }
                 match mark {
                     Mark::Link(url) => cx.open_url(url),
                     Mark::Mention { key, .. } if key != nook_core::words::EVERYONE => {
@@ -1054,20 +1073,22 @@ impl NookApp {
                 }
             });
         match tags {
-            Some(tags) => div().relative().child(tags).child(text).into_any_element(),
-            None => text.into_any_element(),
+            Some(tags) => self.selectable(item, piece, layout, div().relative().child(tags).child(text)).into_any_element(),
+            None => self.selectable(item, piece, layout, text).into_any_element(),
         }
     }
 }
 
 /// Rich text as styled runs. Overlapping marks are cut into pieces that each carry them all.
 /// `behind` gives a mention its own colour behind the words, where no tag is drawn under them.
-fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, behind: bool) -> StyledText {
+/// `picked` is the part picked to copy.
+fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, behind: bool, picked: Option<Range<usize>>) -> StyledText {
     let mut cuts: Vec<usize> = vec![0, rich.text.len()];
     for (r, _) in &rich.marks {
         cuts.push(r.start);
         cuts.push(r.end);
     }
+    cuts.extend(picked.iter().flat_map(|r| [r.start, r.end]));
     cuts.sort_unstable();
     cuts.dedup();
     let mut highlights = Vec::new();
@@ -1097,6 +1118,12 @@ fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>
                 style = style.highlight(add);
             }
         }
+        // A spoiler nobody opened stays black.
+        let hidden = rich.marks.iter().any(|(r, m)| r.start <= a && b <= r.end && matches!(m, Mark::Spoiler(n) if !opened.contains(n)));
+        if !hidden && picked.as_ref().is_some_and(|r| r.start <= a && b <= r.end) {
+            any = true;
+            style.background_color = Some(t.accent.opacity(0.3));
+        }
         if any {
             // Byte ranges must land on characters: cuts come from marks, which do.
             highlights.push((a..b, style));
@@ -1107,7 +1134,7 @@ fn rich_styled(rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>
 
 /// The same text with room at both ends of each mention, for the tag drawn behind it. None when
 /// it mentions nobody.
-fn pad_mentions(rich: &Rich) -> Option<Rich> {
+pub(crate) fn pad_mentions(rich: &Rich) -> Option<Rich> {
     const ROOM: &str = "\u{a0}";
     let mut names: Vec<Range<usize>> = rich.marks.iter().filter(|(_, m)| matches!(m, Mark::Mention { .. })).map(|(r, _)| r.clone()).collect();
     if names.is_empty() {
@@ -1161,7 +1188,7 @@ fn mention_tags(text: &StyledText, rich: &Rich, t: &Theme) -> Option<impl IntoEl
 
 /// Rich text drawn plainly, for a line over a reply.
 fn rich_text(_key: SharedString, rich: &Rich, t: &Theme, opened: &std::collections::HashSet<usize>, _message: &str) -> StyledText {
-    rich_styled(rich, t, opened, true)
+    rich_styled(rich, t, opened, true, None)
 }
 
 fn size_label(bytes: u64) -> String {

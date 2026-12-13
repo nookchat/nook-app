@@ -35,10 +35,7 @@ pub fn open(dir: Option<PathBuf>) -> Arc<Store> {
         .get_or_init(|| {
             let dir = dir.unwrap_or_else(default_dir);
             let _ = std::fs::create_dir_all(&dir);
-            let values = std::fs::read(dir.join("prefs.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
-                .unwrap_or_default();
+            let values = read_values(&dir);
             Arc::new(Store { dir, values: Mutex::new(values), listeners: Mutex::new(Vec::new()), dirty: Mutex::new(false) })
         })
         .clone()
@@ -46,6 +43,20 @@ pub fn open(dir: Option<PathBuf>) -> Arc<Store> {
 
 pub fn store() -> Arc<Store> {
     open(None)
+}
+
+const PREFS: &str = "prefs.json";
+/// The values as they were at the last good start. They hold the key that is this person, so a
+/// file a power cut left broken must not cost them their account.
+const SPARE: &str = "prefs.spare.json";
+
+fn read_values(dir: &Path) -> BTreeMap<String, String> {
+    let read = |name: &str| std::fs::read(dir.join(name)).ok().and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok());
+    if let Some(values) = read(PREFS) {
+        let _ = std::fs::copy(dir.join(PREFS), dir.join(SPARE));
+        return values;
+    }
+    read(SPARE).unwrap_or_default()
 }
 
 impl Store {
@@ -90,6 +101,8 @@ impl Store {
             values.retain(|key, _| keep.contains(&key.as_str()));
         }
         self.save();
+        // What is forgotten is forgotten here too.
+        let _ = std::fs::remove_file(self.dir.join(SPARE));
         let _ = std::fs::remove_dir_all(self.dir.join("rooms"));
         let _ = std::fs::remove_dir_all(self.dir.join("files"));
         let _ = std::fs::remove_dir_all(self.dir.join("people"));
@@ -111,7 +124,7 @@ impl Store {
     fn save(&self) {
         let _guard = self.dirty.lock();
         let text = serde_json::to_vec(&*self.values.lock()).unwrap_or_default();
-        let path = self.dir.join("prefs.json");
+        let path = self.dir.join(PREFS);
         let tmp = self.dir.join("prefs.json.tmp");
         if std::fs::write(&tmp, text).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
@@ -259,4 +272,30 @@ pub fn read_preview(key: &str) -> Option<serde_json::Value> {
 pub fn write_preview(key: &str, value: &serde_json::Value) {
     let path = store().sub_dir("previews").join(crate::crypto::sha256_hex(key.as_bytes()));
     let _ = std::fs::write(path, value.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_broken_file_does_not_lose_the_account_and_a_log_out_does() {
+        let dir = std::env::temp_dir().join(format!("nook-store-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(read_values(&dir).is_empty());
+        std::fs::write(dir.join(PREFS), r#"{"nook.identity.v1":"abc"}"#).unwrap();
+        assert_eq!(read_values(&dir)["nook.identity.v1"], "abc");
+        // Cut short by a power cut, or gone.
+        std::fs::write(dir.join(PREFS), [0u8; 40]).unwrap();
+        assert_eq!(read_values(&dir)["nook.identity.v1"], "abc");
+        std::fs::remove_file(dir.join(PREFS)).unwrap();
+        let values = read_values(&dir);
+        assert_eq!(values["nook.identity.v1"], "abc");
+
+        let store = Store { dir: dir.clone(), values: Mutex::new(values), listeners: Mutex::new(Vec::new()), dirty: Mutex::new(false) };
+        store.clear_except(&[]);
+        assert!(read_values(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

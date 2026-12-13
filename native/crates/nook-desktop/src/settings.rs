@@ -403,7 +403,7 @@ impl NookApp {
         let page = match tab {
             "profile" => {
                 let profile = self.settings_profile(window, cx);
-                div().flex().flex_col().gap(px(20.)).child(profile).child(self.settings_delete_account(cx)).into_any_element()
+                div().flex().flex_col().gap(px(20.)).child(profile).children(self.settings_old_app(cx)).child(self.settings_delete_account(cx)).into_any_element()
             }
             "mcp" => self.settings_mcp(cx),
             "servers" => self.settings_servers(window, cx),

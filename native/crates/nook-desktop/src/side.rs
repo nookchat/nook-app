@@ -129,7 +129,7 @@ impl NookApp {
     }
 
     /// One message as a card in the panel: who, where, when, and its words.
-    fn side_card(&self, m: &Arc<Message>, show_channel: bool, open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> impl IntoElement {
+    fn side_card(&self, m: &Arc<Message>, show_channel: bool, in_thread: bool, open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let (name, picture) = self
             .space()
@@ -148,7 +148,12 @@ impl NookApp {
             .rounded(px(10.))
             .cursor_pointer()
             .hover(move |s| s.bg(t.hover()))
-            .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // Letting go of a drag over its words is not a click on it.
+                if !this.select.dragged {
+                    open(this, window, cx)
+                }
+            }))
             .child(avatar(&m.author, &name, &picture, 32., cx))
             .child(
                 div()
@@ -166,7 +171,11 @@ impl NookApp {
                             .when(show_channel, |d| d.child(div().flex_none().text_size(px(12.)).text_color(t.text_muted).child(format!("#{}", m.channel))))
                             .child(div().min_w_0().truncate().text_size(px(11.5)).text_color(t.text_muted).child(format!("{} {}", day(m.at), clock(m.at)))),
                     )
-                    .when(!words.is_empty(), |d| d.child(div().text_size(px(13.5)).line_height(px(19.)).text_color(t.text_secondary).line_clamp(4).child(words)))
+                    .when(!words.is_empty(), |d| {
+                        let card = div().text_size(px(13.5)).line_height(px(19.)).text_color(t.text_secondary);
+                        // In a thread its words are read, and picked, where they are.
+                        d.child(if in_thread { card.child(self.plain_words(&format!("{}{}", crate::select::SIDE, m.id), crate::select::plain_piece(0, words), &t)) } else { card.line_clamp(4).child(words) })
+                    })
                     .when(files > 0, |d| d.child(div().flex().gap(px(4.)).items_center().text_size(px(12.5)).text_color(t.text_muted).child(icon("paperclip", 12., t.text_muted)).child(if files == 1 { m.files[0].name.clone() } else { format!("{files} files") }))),
             )
     }
@@ -200,7 +209,7 @@ impl NookApp {
             list = list.child(div().px(px(10.)).py(px(4.)).text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(t.text_muted).child(if found.len() >= MOST_FOUND { format!("The newest {MOST_FOUND}") } else { format!("{} found", found.len()) }));
             for m in &found {
                 let target = m.clone();
-                list = list.child(self.side_card(m, true, move |this, window, cx| this.jump_to(&target, window, cx), cx));
+                list = list.child(self.side_card(m, true, false, move |this, window, cx| this.jump_to(&target, window, cx), cx));
             }
         }
         div()
@@ -223,7 +232,7 @@ impl NookApp {
         }
         for m in &pins {
             let target = m.clone();
-            list = list.child(self.side_card(m, false, move |this, window, cx| this.jump_to(&target, window, cx), cx));
+            list = list.child(self.side_card(m, false, false, move |this, window, cx| this.jump_to(&target, window, cx), cx));
         }
         list.into_any_element()
     }
@@ -238,7 +247,7 @@ impl NookApp {
         }
         for th in &threads {
             let root = th.root.id.clone();
-            list = list.child(self.side_card(&th.root, false, move |this, window, cx| this.open_side(Side::Thread(root.clone()), window, cx), cx)).child(
+            list = list.child(self.side_card(&th.root, false, false, move |this, window, cx| this.open_side(Side::Thread(root.clone()), window, cx), cx)).child(
                 div().pl(px(52.)).pb(px(6.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.accent_text).child(if th.replies == 1 { "1 reply".to_string() } else { format!("{} replies", th.replies) }),
             );
         }
@@ -252,6 +261,7 @@ impl NookApp {
             let first = chat.log.messages().iter().find(|m| m.id == root).cloned();
             (first, chat.log.thread(root))
         };
+        self.select_order(first.iter().chain(replies.iter().filter(|m| m.id != root)).map(|m| format!("{}{}", crate::select::SIDE, m.id)));
         let focused = self.thread_composer.read(cx).focus_handle_ref().is_focused(window);
         let (names, auth) = {
             let chat = space.chat.lock();
@@ -262,17 +272,17 @@ impl NookApp {
         let mut list = div().id("side-thread").track_scroll(&self.scroll("side-thread")).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().p(px(8.));
         if let Some(first) = &first {
             let target = first.clone();
-            list = list.child(self.side_card(first, false, move |this, window, cx| this.jump_to(&target, window, cx), cx)).child(div().mx(px(10.)).my(px(6.)).h(px(1.)).bg(t.border));
+            list = list.child(self.side_card(first, false, true, move |this, window, cx| this.jump_to(&target, window, cx), cx)).child(div().mx(px(10.)).my(px(6.)).h(px(1.)).bg(t.border));
         }
         for m in replies.iter().filter(|m| m.id != root) {
-            list = list.child(self.side_card(m, false, |_, _, _| {}, cx));
+            list = list.child(self.side_card(m, false, true, |_, _, _| {}, cx));
         }
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(list)
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(self.select_layer(crate::select::Area::Side, cx)).child(list))
             .child(div().p(px(12.)).child(crate::widgets::field_frame(focused, cx).child(div().relative().flex_1().py(px(6.)).child(self.thread_composer.clone()).children(suggest))))
             .into_any_element()
     }

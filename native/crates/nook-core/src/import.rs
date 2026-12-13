@@ -7,14 +7,26 @@ use std::path::{Path, PathBuf};
 
 use rusty_leveldb::{LdbIterator, Options, DB};
 
-use crate::me::PRIV_KEY;
+use crate::me::{MADE_UP_NAME_KEY, NAME_KEY, PRIV_KEY};
 use crate::store::store;
+use crate::words::clean_name;
 
 /// The origin the Electron app's pages run on.
 pub const ORIGINS: &[&str] = &["https://www.nookchat.app", "https://nookchat.app"];
 
-/// Where the Electron app keeps its data: `%APPDATA%\Nook` on Windows.
+/// Set when the account came over, until this person has been told so.
+pub const CAME_OVER_KEY: &str = "nook.came-over.v1";
+/// Set when this person turned the Electron app's account down, or deleted it: a fresh start stays
+/// fresh.
+pub const NO_ADOPT_KEY: &str = "nook.no-adopt.v1";
+
+/// Where the Electron app keeps its data: `%APPDATA%\Nook` on Windows. Only ever read: what is
+/// this app's own is a copy, in a folder of its own (`store::default_dir`), so it stays when the
+/// Electron app goes. `NOOK_ELECTRON_DIR` moves it, for tests.
 pub fn electron_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("NOOK_ELECTRON_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
     Some(dirs::config_dir()?.join("Nook"))
 }
 
@@ -96,6 +108,33 @@ pub fn electron_values() -> Result<(String, BTreeMap<String, String>), String> {
     Ok((pick, values))
 }
 
+/// Whose account the Electron app holds, to show before taking it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Found {
+    pub secret: String,
+    pub name: String,
+    pub picture: String,
+}
+
+/// The account in the Electron app, if somebody set one up there: with a name they picked.
+pub fn electron_account() -> Option<Found> {
+    found_in(&electron_values().ok()?.1)
+}
+
+fn found_in(values: &BTreeMap<String, String>) -> Option<Found> {
+    let get = |key: &str| values.get(key).cloned().unwrap_or_default();
+    let (secret, name) = (get(PRIV_KEY), clean_name(&get(NAME_KEY)));
+    if !crate::bytes::is_hex(&secret, 64) || name.is_empty() || name == get(MADE_UP_NAME_KEY) {
+        return None;
+    }
+    Some(Found { secret, name, picture: get("nook.avatar.v1") })
+}
+
+/// The Electron app on this computer is signed in as the same person as this one.
+pub fn electron_is_me() -> bool {
+    electron_account().is_some_and(|found| store().get(PRIV_KEY).as_deref() == Some(found.secret.as_str()))
+}
+
 /// Takes this person's identity and settings from the Electron app into this app's store.
 pub fn import_from_electron() -> Result<Imported, String> {
     let (origin, values) = electron_values()?;
@@ -106,6 +145,7 @@ pub fn import_from_electron() -> Result<Imported, String> {
     // The key now in the store is the one in use, even if one was read before.
     if let Some(secret) = values.get(PRIV_KEY) {
         crate::me::take_identity(secret);
+        s.set(CAME_OVER_KEY, "1");
     }
     Ok(Imported { origin, keys: values.len(), has_identity: values.contains_key(PRIV_KEY) })
 }
@@ -113,7 +153,7 @@ pub fn import_from_electron() -> Result<Imported, String> {
 /// On a first start, with nothing of its own yet: comes over from the Electron app if it is here.
 pub fn adopt_if_new() -> Option<Imported> {
     // After a delete, a fresh start stays fresh.
-    if store().get(PRIV_KEY).is_some() || store().get("nook.no-adopt.v1").is_some() {
+    if store().get(PRIV_KEY).is_some() || store().get(NO_ADOPT_KEY).is_some() {
         return None;
     }
     match import_from_electron() {
@@ -122,5 +162,58 @@ pub fn adopt_if_new() -> Option<Imported> {
             log::info!("nothing to bring over from the Electron app: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn an_account_somebody_named_is_found() {
+        let key = "ab".repeat(32);
+        let found = found_in(&values(&[(PRIV_KEY, &key), (NAME_KEY, "Maya"), ("nook.avatar.v1", "data:x")])).unwrap();
+        assert_eq!(found, Found { secret: key.clone(), name: "Maya".into(), picture: "data:x".into() });
+        // Opened once and never set up: the name is one Nook made up.
+        assert_eq!(found_in(&values(&[(PRIV_KEY, &key), (NAME_KEY, "Sleepy Fox"), (MADE_UP_NAME_KEY, "Sleepy Fox")])), None);
+        assert_eq!(found_in(&values(&[(PRIV_KEY, "not a key"), (NAME_KEY, "Maya")])), None);
+        assert_eq!(found_in(&values(&[(NAME_KEY, "Maya")])), None);
+    }
+
+    /// The Electron app's uninstaller can take its own folder. This app's must not be in it.
+    #[test]
+    fn this_app_keeps_its_own_copy_elsewhere() {
+        let (theirs, ours) = (electron_dir().unwrap(), crate::store::default_dir());
+        assert!(!ours.starts_with(&theirs) && !theirs.starts_with(&ours), "{} and {}", ours.display(), theirs.display());
+    }
+
+    /// Reads what Chromium writes, without changing it.
+    #[test]
+    fn local_storage_is_read_from_a_copy() {
+        let dir = std::env::temp_dir().join(format!("nook-import-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_dir = dir.join("Local Storage").join("leveldb");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        {
+            let mut db = DB::open(&db_dir, Options::default()).unwrap();
+            let key = [b"_https://www.nookchat.app\0\x01".as_slice(), NAME_KEY.as_bytes()].concat();
+            let wide: Vec<u8> = std::iter::once(0).chain("Zoë ✨".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+            db.put(&key, &wide).unwrap();
+            db.flush().unwrap();
+        }
+        let files = || {
+            let mut all: Vec<(String, u64)> = std::fs::read_dir(&db_dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().to_string(), e.metadata().unwrap().len())).collect();
+            all.sort();
+            all
+        };
+        let before = files();
+        let read = read_local_storage(&dir).unwrap();
+        assert_eq!(read[ORIGINS[0]][NAME_KEY], "Zoë ✨");
+        assert_eq!(files(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

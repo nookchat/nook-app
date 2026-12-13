@@ -17,6 +17,22 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-13-3',
+    title: 'Copy any text in the small app',
+    items: [
+      'Drag over words in messages, threads and notes to pick them, then press Ctrl+C (⌘C on a Mac). Drag over several messages to copy them all.',
+      'Double-click to pick a word, or right-click a message to copy it or a link in it.',
+    ],
+  },
+  {
+    id: '2026-12-13-2',
+    title: 'Moving to the small app is easier',
+    items: [
+      'Coming from the old Nook app? The small app finds your account, signs you in and shows you what came with you.',
+      'You can uninstall the old app and stay signed in. The small app keeps its own copy of your login.',
+    ],
+  },
+  {
     id: '2026-12-13',
     title: 'Tag people in the small app',
     items: [

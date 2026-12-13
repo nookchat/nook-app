@@ -141,7 +141,7 @@ impl NookApp {
 
     pub fn render_whats_new(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Not over another window of the app.
-        if self.dialog.is_some() || self.viewer.is_some() || !self.welcomed {
+        if self.dialog.is_some() || self.viewer.is_some() || !self.welcomed || self.came_over {
             return None;
         }
         let w = self.whats_new.as_ref()?;

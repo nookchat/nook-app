@@ -538,6 +538,9 @@ impl TextInput {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selected_range.clone()].to_string()));
+        } else {
+            // Nothing picked in here: what is picked in the messages is copied.
+            cx.propagate();
         }
     }
 

@@ -231,6 +231,18 @@ pub fn refresh_all() {
     }
 }
 
+/// This device lets go of the account, which stays as it is on the servers: no book saves again,
+/// not even one that was about to.
+pub fn let_go() {
+    for book in BOOKS.lock().values() {
+        let mut state = book.state.lock();
+        state.erased = true;
+        if let Some(timer) = state.timer.take() {
+            timer.abort();
+        }
+    }
+}
+
 impl ServerBook {
     /// With a copy kept on this device, the list is there at once, and the server's answer comes
     /// after. Without one, it waits for the server.
@@ -486,6 +498,10 @@ impl ServerBook {
             self.schedule(RETRY_MS);
             return;
         };
+        // Let go of while it waited for the answer: what is here now is no longer theirs to save.
+        if self.state.lock().erased {
+            return;
+        }
         for note in theirs {
             self.take(note);
         }

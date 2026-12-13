@@ -72,7 +72,8 @@ fn space_scene(t: &Theme, little_ghost: AnyElement) -> AnyElement {
     };
     div()
         .w(px(400.))
-        .h(px(200.))
+        .h(px(214.))
+        .line_height(px(17.))
         .flex()
         .rounded(px(14.))
         .border_1()
@@ -87,6 +88,8 @@ fn space_scene(t: &Theme, little_ghost: AnyElement) -> AnyElement {
                 .flex_col()
                 .gap(px(3.))
                 .p(px(10.))
+                // Overflow does not cut to the corners: the pane rounds its own.
+                .rounded_l(px(13.))
                 .bg(t.surface_2)
                 .child(div().pb(px(4.)).text_size(px(13.)).font_weight(FontWeight::BOLD).child("Game night"))
                 .child(channel("hash", "general", true))

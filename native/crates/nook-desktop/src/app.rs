@@ -18,7 +18,7 @@ use nook_core::space::{OpenSpace, Space};
 use crate::theme::{theme, SANS};
 use crate::widgets::input::{InputEvent, TextInput};
 
-gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice, Search, Quit]);
+gpui::actions!(nook, [ToggleMute, ToggleDeafen, ToggleShare, LeaveVoice, Search, CopyPicked, Quit]);
 
 /// The shortcuts the web app has, with its keys: they work anywhere in the window, even while
 /// typing, since each needs Ctrl (Command on a Mac).
@@ -28,6 +28,9 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new(crate::secondary!("shift-d"), ToggleDeafen, None),
         gpui::KeyBinding::new(crate::secondary!("shift-s"), ToggleShare, None),
         gpui::KeyBinding::new(crate::secondary!("k"), Search, None),
+        // A text box with something picked in it copies that first.
+        gpui::KeyBinding::new(crate::secondary!("c"), CopyPicked, None),
+        gpui::KeyBinding::new("ctrl-insert", CopyPicked, None),
     ]);
     // A Mac app quits from its menu, or with Command-Q.
     #[cfg(target_os = "macos")]
@@ -97,6 +100,8 @@ pub struct NookApp {
     pub shown: Shown,
     pub messages: Arc<Vec<Arc<Message>>>,
     pub by_id: HashMap<String, usize>,
+    /// The text picked with the mouse, to copy.
+    pub select: crate::select::Select,
     pub busy: Option<String>,
     pub error: Option<String>,
     pub toast: Option<(String, u64)>,
@@ -195,8 +200,14 @@ pub struct NookApp {
     /// The code this device shows while it waits to be linked.
     pub waiting: Option<nook_core::link::Waiting>,
     wait_stop: Arc<std::sync::atomic::AtomicBool>,
-    /// The Electron app has an account on this computer.
-    pub electron_found: bool,
+    /// The account the Electron app has on this computer, while there is none here.
+    pub found: Option<nook_core::import::Found>,
+    /// It is offered before the tour, until it is turned down.
+    pub offer_found: bool,
+    /// The account came over from the Electron app, and this person has yet to be told.
+    pub came_over: bool,
+    /// The Electron app is still installed, and signed in as the same person.
+    pub old_app_is_me: bool,
     pub generation: u64,
     pub focus: FocusHandle,
     toast_seq: u64,
@@ -483,8 +494,31 @@ impl NookApp {
             nook_core::rt::spawn(registry::load());
         }
         let focus = cx.focus_handle();
-        let first = if welcomed { composer.clone() } else { welcome_name.clone() };
-        crate::widgets::input::focus(&first, window, cx);
+        let came_over = welcomed && crate::came_over::untold();
+        let found = (!welcomed).then(nook_core::import::electron_account).flatten();
+        let offer_found = found.is_some() && !crate::came_over::turned_down();
+        // An account that came over with its name, but no server to meet on.
+        let named = !welcomed && me::name_chosen();
+        if named {
+            welcome_name.update(cx, |f, cx| f.set_text(me::display_name(), cx));
+        }
+        if came_over || offer_found {
+            // Enter goes on.
+            window.focus(&focus, cx);
+        } else {
+            let first = if welcomed { &composer } else { &welcome_name };
+            crate::widgets::input::focus(first, window, cx);
+        }
+        if welcomed && crate::came_over::old_app_installed() {
+            cx.spawn(async move |this, cx| {
+                let same = cx.background_executor().spawn(async { nook_core::import::electron_is_me() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.old_app_is_me = same;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         Self {
             page: Page::Home,
             picked: HashMap::new(),
@@ -498,13 +532,14 @@ impl NookApp {
             shown: Shown::default(),
             messages: Arc::new(Vec::new()),
             by_id: HashMap::new(),
+            select: Default::default(),
             busy: None,
             error: None,
             toast: None,
             reply: None,
             editing: None,
             open_spoilers: HashSet::new(),
-            show_members: true,
+            show_members: false,
             space_menu: false,
             stage: Default::default(),
             open_note: None,
@@ -556,14 +591,17 @@ impl NookApp {
             make_template: "scratch",
             profile_ticking: false,
             deleting_account: false,
-            tour_at: (!welcomed).then_some(0),
+            tour_at: (!welcomed && !named).then_some(0),
             getting_template: false,
             whats_new: None,
             has_account: false,
             link_input,
             waiting: None,
             wait_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            electron_found: !welcomed && nook_core::import::electron_values().is_ok(),
+            found,
+            offer_found,
+            came_over,
+            old_app_is_me: false,
             generation: 0,
             focus,
             toast_seq: 0,
@@ -925,6 +963,7 @@ impl NookApp {
             self.close_settings(window, cx);
         }
         self.space_settings = None;
+        self.space_menu = false;
         self.page = page;
         self.reply = None;
         self.editing = None;
@@ -1262,7 +1301,19 @@ impl NookApp {
     /// Copies the account of the Electron app on this computer.
     pub fn bring_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match nook_core::import::import_from_electron() {
-            Ok(_) => self.adopted(me::display_name(), window, cx),
+            Ok(_) => {
+                self.offer_found = false;
+                self.tour_at = None;
+                if me::name_chosen() && !known_servers().is_empty() {
+                    self.welcomed = true;
+                    self.came_over = true;
+                    self.error = None;
+                    nook_core::rt::spawn(registry::load());
+                    window.focus(&self.focus, cx);
+                    return cx.notify();
+                }
+                self.adopted(me::display_name(), window, cx)
+            }
             Err(e) => {
                 self.error = Some(e);
                 cx.notify();
@@ -1351,6 +1402,7 @@ impl NookApp {
         }
         self.error = None;
         self.welcomed = true;
+        crate::came_over::told();
         // Somebody new has nothing new to see: everything is new.
         crate::whats_new::mark_seen();
         nook_core::rt::spawn(registry::load());
@@ -1490,6 +1542,7 @@ impl NookApp {
             self.list.reset(self.messages.len());
             self.list.scroll_to_end();
             self.open_spoilers.clear();
+            self.select.clear();
         }
         self.shown = shown;
         self.take_jump();
@@ -1526,17 +1579,19 @@ impl Render for NookApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_active = window.is_window_active();
         self.sweep_videos(window);
+        self.select.new_frame();
         let t = theme(cx);
         let body = if self.viewer.is_some() {
             // The viewer covers all of it: drawing it again for each picture of a video is slow.
             div().size_full().into_any_element()
         } else if !self.welcomed {
             self.render_welcome(window, cx).into_any_element()
+        } else if self.came_over {
+            self.render_came_over(cx)
         } else {
             div()
                 .flex()
                 .size_full()
-                .child(self.render_space_bar(cx))
                 .child(if self.settings_open() {
                     self.render_settings(window, cx)
                 } else if self.space_settings_open() {
@@ -1558,6 +1613,8 @@ impl Render for NookApp {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| this.toggle_mute(cx)))
             .on_action(cx.listener(|this, _: &ToggleDeafen, _, cx| this.toggle_deafen(cx)))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.select.dragged = false))
+            .on_action(cx.listener(|this, _: &CopyPicked, _, cx| this.copy_picked(cx)))
             .on_action(cx.listener(|this, _: &LeaveVoice, _, cx| this.leave_voice(cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 if this.space().is_some() {
@@ -1576,7 +1633,11 @@ impl Render for NookApp {
                 this.add_paths(list, cx);
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                if ev.keystroke.key == "escape" && this.whats_new.is_some() {
+                if ev.keystroke.key == "enter" && this.came_over {
+                    this.came_over_done(window, cx);
+                } else if ev.keystroke.key == "enter" && this.offer_found && !this.welcomed && !this.has_account {
+                    this.bring_over(window, cx);
+                } else if ev.keystroke.key == "escape" && this.whats_new.is_some() {
                     this.close_whats_new(cx);
                 } else if ev.keystroke.key == "escape" && this.recording_clips.open {
                     this.close_clips(cx);
@@ -1631,10 +1692,11 @@ impl Render for NookApp {
                     .justify_center()
                     .child(div().px(px(20.)).py(px(14.)).rounded(px(14.)).bg(t.surface_1).font_weight(FontWeight::SEMIBOLD).child(b))
             }))
-            .children((self.notify_offer && self.welcomed && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
+            .children((self.notify_offer && self.welcomed && !self.came_over && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
             .children(self.render_clips(window, cx))
             .children(self.render_call_card(cx))
             .children(self.render_whats_new(window, cx))
+            .children(self.render_select_menu(cx))
             .children(self.toast.clone().map(|(text, _)| {
                 div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                     div().px(px(16.)).py(px(10.)).rounded(px(12.)).bg(t.brand).text_color(t.on_brand).text_size(px(14.)).shadow_lg().child(SharedString::from(text)),

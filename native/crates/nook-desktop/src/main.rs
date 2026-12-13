@@ -18,6 +18,7 @@ mod account;
 mod activity;
 mod app;
 mod calls;
+mod came_over;
 mod cameras;
 mod chat;
 mod clips;
@@ -37,6 +38,7 @@ mod notify;
 mod outbox;
 mod picture;
 mod profile_card;
+mod select;
 mod settings;
 mod share;
 mod space_settings;
@@ -121,7 +123,7 @@ fn main() {
             |window, cx| {
                 let view = cx.new(|cx| app::NookApp::new(window, cx));
                 view.update(cx, |this, cx| {
-                    if this.welcomed {
+                    if this.welcomed && !this.came_over {
                         this.whats_new_after_start(cx);
                     }
                 });

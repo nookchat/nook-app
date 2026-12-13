@@ -209,7 +209,7 @@ impl NookApp {
         let mut reading = div().flex().flex_col().gap(px(10.));
         let opened = std::collections::HashSet::new();
         for (bi, block) in blocks.into_iter().enumerate() {
-            reading = reading.child(self.render_block(&format!("note-{id}"), bi, block, &t, &opened, cx));
+            reading = reading.child(self.render_block(&format!("{}{id}", crate::select::NOTE), bi, block, &t, &opened, cx));
         }
         if text.trim().is_empty() {
             reading = reading.child(div().text_color(t.text_muted).child("Nothing here yet. Write on the left: it reads here."));
@@ -284,7 +284,16 @@ impl NookApp {
                             .on_click(cx.listener(|this, _, window, cx| crate::widgets::input::focus(&this.note_editor, window, cx)))
                             .child(self.note_editor.clone()),
                     )
-                    .child(div().id(SharedString::from(format!("note-read-{id}"))).flex_1().flex_basis(relative(0.)).min_w_0().h_full().overflow_y_scroll().px(px(28.)).py(px(18.)).child(reading)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .flex_basis(relative(0.))
+                            .min_w_0()
+                            .h_full()
+                            .child(self.select_layer(crate::select::Area::Note, cx))
+                            .child(div().id(SharedString::from(format!("note-read-{id}"))).size_full().overflow_y_scroll().px(px(28.)).py(px(18.)).child(reading)),
+                    ),
             )
             .into_any_element()
     }

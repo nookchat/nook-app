@@ -1,4 +1,4 @@
-//! The screens around the chat: welcome, the space bar, home, the channel rail, the people list
+//! The screens around the chat: welcome, home, the channel rail, the people list
 //! and the dialogs.
 
 use std::collections::HashMap;
@@ -16,11 +16,15 @@ use crate::widgets::{avatar, bar_face, button, field_frame, ghost, icon, icon_bu
 
 impl NookApp {
     pub fn render_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let (Some(found), true, false) = (self.found.clone(), self.offer_found, self.has_account) {
+            return self.render_found(found, cx);
+        }
         if let (Some(at), false) = (self.tour_at, self.has_account) {
             return self.render_tour(at, cx);
         }
         let t = theme(cx);
         let needs_server = nook_core::book::known_servers().is_empty();
+        let typed = self.welcome_name.read(cx).text().trim().to_string();
         let name_focused = self.welcome_name.read(cx).focus_handle_ref().is_focused(window);
         let server_focused = self.welcome_server.read(cx).focus_handle_ref().is_focused(window);
         let link_focused = self.link_input.read(cx).focus_handle_ref().is_focused(window);
@@ -37,8 +41,10 @@ impl NookApp {
             .shadow_lg();
         if !self.has_account {
             card = card
-                .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(32.)).line_height(px(36.)).child("Welcome to Nook"))
-                .child(div().text_color(t.text_secondary).child("Spaces for your people. What should they call you?"))
+                // The face people will see, as the name is typed.
+                .child(div().h(px(72.)).flex().justify_center().child(if typed.is_empty() { ghost(72., cx).into_any_element() } else { avatar(&me::identity().pubkey, &typed, "", 72., cx) }))
+                .child(div().text_center().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(32.)).line_height(px(36.)).child("Welcome to Nook"))
+                .child(div().text_center().text_color(t.text_secondary).child("Spaces for your people. What should they call you?"))
                 .child(label("Your name", cx))
                 .child(field_frame(name_focused, cx).child(self.welcome_name.clone()))
                 .when(needs_server, |d| {
@@ -58,9 +64,11 @@ impl NookApp {
             card = card
                 .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(28.)).line_height(px(34.)).child("Bring your account"))
                 .child(div().text_color(t.text_secondary).text_size(px(14.)).child("You stay the same person, in the same spaces, with the same name."));
-            if self.electron_found {
+            if let Some(found) = &self.found {
                 card = card
-                    .child(button("bring-over", "Use my account from the Nook app on this computer", Kind::Accent, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.bring_over(window, cx))))
+                    .child(label("On this computer", cx))
+                    .child(div().text_size(px(13.)).text_color(t.text_muted).child("The old Nook app is signed in here."))
+                    .child(button("bring-over", format!("Continue as {}", found.name), Kind::Accent, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.bring_over(window, cx))))
                     .child(div().h(px(1.)).bg(t.border));
             }
             card = card
@@ -106,96 +114,38 @@ impl NookApp {
         let _ = window;
     }
 
-    /// The far left: Home with the ghost, a round face for each space, and Add.
-    pub fn render_space_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Keep unread activity from other spaces visible without a second sidebar.
+    fn spaces_link(&self, current: Option<&str>, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let mut spaces = registry::all();
-        spaces.sort_by(|a, b| {
-            let (x, y) = (a.note().map(|n| n.last_seen).unwrap_or(0.0), b.note().map(|n| n.last_seen).unwrap_or(0.0));
-            y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.room.id.cmp(&b.room.id))
-        });
-        let home = self.page == Page::Home;
-        let home_group = SharedString::from("bar-home");
-        let mut bar = div()
-            .id("space-bar")
-            .track_scroll(&self.scroll("space-bar"))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .w(px(72.))
-            .h_full()
-            .flex_none()
-            .py(px(12.))
-            .bg(t.surface_bar)
-            .overflow_y_scroll()
-            .child(
-                self.bar_item("home", home, home_group.clone(), cx)
-                    .child(
-                        div()
-                            .size(px(48.))
-                            .rounded(px(if home { 16. } else { 24. }))
-                            .group_hover(home_group, |s| s.rounded(px(16.)))
-                            .bg(if home { t.accent_soft } else { t.surface_1 })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(ghost(30., cx)),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| this.go(Page::Home, window, cx))),
-            )
-            .child(div().flex_none().w(px(32.)).h(px(2.)).rounded(px(2.)).bg(t.border));
-        for space in spaces {
-            let room = space.room.id.clone();
-            let picked = self.page == Page::Space(room.clone());
-            let (name, picture) = {
-                let chat = space.chat.lock();
-                (chat.log.space_name(), chat.log.space_picture())
-            };
-            let name = if name.is_empty() { space.note().map(|n| n.title).filter(|t| !t.is_empty()).unwrap_or_else(|| "Unnamed space".into()) } else { name };
+        let selected = current.is_none() && self.home_dm.is_none();
+        let mut unread = 0;
+        let mut loud = 0;
+        for space in registry::all() {
+            if current == Some(space.room.id.as_str()) {
+                continue;
+            }
             let (count, mentions, direct) = space.unread(|_| false);
-            let group = SharedString::from(format!("bar-{room}"));
-            let face = bar_face(&room, &name, &picture, 48., picked, group.clone(), cx);
-            let go = room.clone();
-            let loud = mentions + direct;
-            bar = bar.child(
-                self.bar_item(SharedString::from(format!("space-{room}")), picked, group, cx)
-                    .child(face)
-                    .when(count > 0 && !picked, |d| d.child(div().absolute().left(px(-12.)).top(px(20.)).w(px(4.)).h(px(8.)).rounded_r(px(4.)).bg(t.text_primary)))
-                    .when(loud > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right(px(-7.))
-                                .bottom(px(-7.))
-                                .p(px(3.))
-                                .rounded(px(14.))
-                                .bg(t.surface_bar)
-                                .child(div().min_w(px(20.)).h(px(20.)).px(px(5.)).rounded(px(10.)).bg(t.danger).text_color(t.surface_0).text_size(px(11.)).font_weight(FontWeight::BOLD).flex().items_center().justify_center().child(if loud > 99 { "99+".to_string() } else { loud.to_string() })),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.go(Page::Space(go.clone()), window, cx))),
-            );
+            unread += count;
+            loud += mentions + direct;
         }
-        let add_group = SharedString::from("bar-add");
-        bar.child(
-            self.bar_item("make", false, add_group.clone(), cx)
-                .child(div().size(px(48.)).rounded(px(24.)).group_hover(add_group, |s| s.rounded(px(16.))).bg(t.surface_0).flex().items_center().justify_center().child(icon("plus", 20., t.good())))
-                .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Join, window, cx))),
-        )
+        div()
+            .id("all-spaces")
+            .flex_none().flex().items_center().gap(px(10.))
+            .mx(px(10.)).mt(px(10.)).px(px(12.)).h(px(42.)).rounded(px(12.))
+            .bg(if selected { t.accent_soft } else { t.surface_1 })
+            .cursor_pointer().hover(move |s| s.bg(t.surface_2))
+            .child(ghost(24., cx))
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child("All spaces"))
+            .when(loud > 0, |d| d.child(pill(loud.to_string(), true, cx)))
+            .when(loud == 0 && unread > 0, |d| d.child(pill(unread.to_string(), false, cx)))
+            .child(icon("chevron-right", 15., t.text_secondary))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.home_dm = None;
+                this.side = None;
+                this.go(Page::Home, window, cx);
+            }))
     }
 
-    fn bar_item(&self, id: impl Into<gpui::ElementId>, picked: bool, group: SharedString, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let t = theme(cx);
-        div()
-            .id(id)
-            .group(group)
-            .relative()
-            .flex_none()
-            .size(px(48.))
-            .cursor_pointer()
-            .when(picked, |d| d.child(div().absolute().left(px(-12.)).top(px(8.)).w(px(4.)).h(px(32.)).rounded_r(px(4.)).bg(t.text_primary)))
-    }
 
     /// Home, as the other apps lay it out: your direct messages down the left, and on the right
     /// the conversation picked, or the page to make, join and open spaces.
@@ -246,7 +196,7 @@ impl NookApp {
                             .flex_col()
                             .line_height(px(17.))
                             .child(div().truncate().child(d.name.clone()))
-                            .child(div().truncate().text_size(px(12.)).text_color(if picked { t.on_accent.opacity(0.8) } else { t.text_muted }).child(space_name.clone())),
+                            .child(div().truncate().text_size(px(12.)).text_color(if picked { t.text_secondary } else { t.text_muted }).child(space_name.clone())),
                     )
                     .when(d.unread > 0, |r| r.child(pill(d.unread.to_string(), true, cx)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_home_dm(go.0.clone(), go.1.clone(), window, cx)));
@@ -263,30 +213,13 @@ impl NookApp {
         let any = spaces.first().cloned();
         div()
             .relative()
-            .w(px(284.))
+            .w(px(264.))
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
             .bg(t.pane())
-            .child(
-                div()
-                    .id("home-title")
-                    .flex_none()
-                    .min_h(px(56.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .pl(px(16.))
-                    .pr(px(14.))
-                    .cursor_pointer()
-                    .child(ghost(24., cx))
-                    .child(div().flex_1().min_w_0().truncate().font_family(DISPLAY).font_weight(FontWeight::EXTRA_BOLD).text_size(px(19.)).child("Home"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.home_dm = None;
-                        cx.notify();
-                    })),
-            )
+            .child(self.spaces_link(None, cx))
             .child(list)
             .children(self.render_voice_panel(window, cx))
             .child(self.render_me_panel(any.as_ref(), cx))
@@ -309,9 +242,9 @@ impl NookApp {
         let faint = |words: &'static str| div().text_size(px(12.)).line_height(px(17.)).text_color(t.text_muted).child(words);
         let join_focused = self.home_join.read(cx).focus_handle_ref().is_focused(window);
 
-        let make = card()
-            .flex_1()
-            .flex_basis(relative(0.))
+        let compact = window.viewport_size().width < px(900.);
+        let action = || card().when(!compact, |d| d.flex_1().flex_basis(relative(0.))).when(compact, |d| d.flex_none());
+        let make = action()
             .min_w_0()
             .child(eyebrow("New space"))
             .child(faint("Start from a template for friends, gaming, study and more, or from scratch."))
@@ -334,7 +267,7 @@ impl NookApp {
                     .child("New space")
                     .on_click(cx.listener(|this, _, window, cx| this.open_dialog(Dialog::Make, window, cx))),
             );
-        let join = card().flex_1().flex_basis(relative(0.)).min_w_0().child(eyebrow("Join")).child(
+        let join = action().min_w_0().child(eyebrow("Join")).child(
             div()
                 .flex()
                 .items_center()
@@ -367,7 +300,9 @@ impl NookApp {
         });
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
         let mut list = div().flex().flex_col().gap(px(4.)).mx(px(-10.));
-        for space in spaces.iter().take(24) {
+        for space in &spaces {
+            let (count, mentions, direct) = space.unread(|_| false);
+            let loud = mentions + direct;
             let room = space.room.id.clone();
             let (name, picture) = {
                 let chat = space.chat.lock();
@@ -401,6 +336,9 @@ impl NookApp {
                             .child(div().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(name))
                             .child(div().truncate().text_size(px(12.)).text_color(t.text_muted).child(when_label(seen, now))),
                     )
+                    .when(loud > 0, |d| d.child(pill(loud.to_string(), true, cx)))
+                    .when(loud == 0 && count > 0, |d| d.child(pill(count.to_string(), false, cx)))
+                    .child(icon("chevron-right", 16., t.text_muted))
                     .on_click(cx.listener(move |this, _, window, cx| this.go(Page::Space(go.clone()), window, cx))),
             );
         }
@@ -421,7 +359,7 @@ impl NookApp {
         div().id("home").track_scroll(&self.scroll("home")).flex_1().h_full().overflow_y_scroll().child(
             div()
                 .w_full()
-                .max_w(px(1040.))
+                .max_w(px(860.))
                 .mx_auto()
                 .px(px(28.))
                 .pt(px(28.))
@@ -434,11 +372,10 @@ impl NookApp {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .child(ghost(40., cx))
-                        .child(div().font_family(DISPLAY).font_weight(FontWeight::EXTRA_BOLD).text_size(px(40.)).line_height(px(44.)).child("nook")),
+                        .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(30.)).child("Your spaces")),
                 )
-                .child(div().flex().gap(px(16.)).child(make).child(join))
-                .child(card().min_h(px(240.)).child(eyebrow("Your spaces")).child(list)),
+                .child(card().flex_none().child(list))
+                .child(div().flex_none().flex().gap(px(16.)).when(compact, |d| d.flex_col()).child(make).child(join)),
         )
     }
 
@@ -457,7 +394,16 @@ impl NookApp {
     pub fn render_space(&mut self, space: Arc<Space>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let channel = self.channel_in(&space);
         self.refresh_messages(&space, &channel);
+        let panel = match self.side.clone() {
+            Some(side) => Some(self.render_side(&space, side, window, cx)),
+            None if self.show_members && !channel.starts_with('@') && self.note_in(&space).is_none() && self.board_in(&space).is_none() => {
+                Some(self.render_members(&space, cx).into_any_element())
+            }
+            None => None,
+        };
+        let compact = window.viewport_size().width < px(1060.);
         div()
+            .relative()
             .flex()
             .flex_1()
             .h_full()
@@ -475,10 +421,13 @@ impl NookApp {
                 };
                 div().relative().flex().flex_col().flex_1().min_w_0().h_full().children(cameras).children(stage).child(main).children(self.render_emoji_panel(cx)).children(self.render_gif_panel(cx))
             })
-            .map(|d| match self.side.clone() {
-                Some(side) => d.child(self.render_side(&space, side, window, cx)),
-                None if self.show_members && !channel.starts_with('@') && self.note_in(&space).is_none() && self.board_in(&space).is_none() => d.child(self.render_members(&space, cx).into_any_element()),
-                None => d,
+            .when_some(panel, |d, panel| {
+                if compact {
+                    // Keep the channel toolbar accessible above the drawer.
+                    d.child(div().absolute().top(px(60.)).bottom_0().right_0().occlude().shadow_lg().child(panel))
+                } else {
+                    d.child(panel)
+                }
             })
     }
 
@@ -518,19 +467,19 @@ impl NookApp {
         }
 
         let mut rail = div().id("channels").track_scroll(&self.scroll("channels")).flex().flex_col().gap(px(1.)).flex_1().overflow_y_scroll().pt(px(6.)).pb(px(12.)).px(px(8.));
-        rail = rail.child(self.rail_heading("Text", may_make.then_some(false), cx));
+        rail = rail.child(self.rail_heading("Channels", may_make.then_some(false), cx));
         for c in text {
             let picked = c.name == channel && self.note_in(space).is_none();
             let u = unread.get(&c.name);
             let news = u.is_some_and(|u| u.count > 0) && !picked;
             let go = c.name.clone();
-            let fg = if picked { t.on_accent } else if news { t.text_primary } else { t.text_secondary };
+            let fg = if picked { t.accent_text } else if news { t.text_primary } else { t.text_secondary };
             rail = rail.child(
                 self.rail_row(SharedString::from(format!("ch-{}", c.name)), picked, news, cx)
                     .child(channel_mark(if c.media_only { "image" } else { "hash" }, &c.emoji, !c.levels.is_empty(), fg, picked, &t))
                     .child(div().flex_1().min_w_0().truncate().child(if c.label.is_empty() { c.name.clone() } else { c.label.clone() }))
                     .when(c.nsfw, |d| {
-                        d.child(div().flex_none().px(px(5.)).border_1().border_color(t.warn().opacity(0.45)).rounded(px(4.)).text_color(if picked { t.on_accent } else { t.warn() }).text_size(px(10.)).line_height(px(15.)).font_weight(FontWeight::BOLD).child("NSFW"))
+                        d.child(div().flex_none().px(px(5.)).border_1().border_color(t.warn().opacity(0.45)).rounded(px(4.)).text_color(if picked { t.accent_text } else { t.warn() }).text_size(px(10.)).line_height(px(15.)).font_weight(FontWeight::BOLD).child("NSFW"))
                     })
                     .children(u.filter(|u| u.mentions > 0).map(|u| pill(u.mentions.to_string(), true, cx)))
                     .when(may_make, |d| {
@@ -601,7 +550,7 @@ impl NookApp {
         let screens = voice_here.as_ref().map(|v| v.screens.clone());
         let sharing = screens.as_ref().is_some_and(|s| s.sharing());
         let share_space = space.clone();
-        rail = rail.child(self.rail_heading("Screen", None, cx)).child(
+        rail = rail.child(self.rail_heading("Screen sharing", None, cx)).child(
             self.rail_row("share-screen".into(), false, false, cx)
                 .when(sharing, |d| d.text_color(t.danger))
                 .child(icon(if sharing { "stop" } else { "monitor" }, 16., if sharing { t.danger } else { t.text_secondary.opacity(0.75) }))
@@ -676,7 +625,7 @@ impl NookApp {
             let (go_space, go_id) = (space.clone(), note.id.clone());
             rail = rail.child(
                 self.rail_row(SharedString::from(format!("note-{}", note.id)), picked, false, cx)
-                    .child(icon("file", 16., if picked { t.on_accent } else { t.text_secondary.opacity(0.75) }))
+                    .child(icon("file", 16., if picked { t.accent_text } else { t.text_secondary.opacity(0.75) }))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_note_page(&go_space, go_id.clone(), window, cx))),
             );
@@ -716,7 +665,7 @@ impl NookApp {
             let (go_space, go_id) = (space.clone(), board.id.clone());
             rail = rail.child(
                 self.rail_row(SharedString::from(format!("board-{}", board.id)), picked, false, cx)
-                    .child(icon("whiteboard", 16., if picked { t.on_accent } else { t.text_secondary.opacity(0.75) }))
+                    .child(icon("whiteboard", 16., if picked { t.accent_text } else { t.text_secondary.opacity(0.75) }))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_board_page(&go_space, go_id.clone(), cx))),
             );
@@ -738,12 +687,13 @@ impl NookApp {
 
         div()
             .relative()
-            .w(px(284.))
+            .w(px(264.))
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
             .bg(t.pane())
+            .child(self.spaces_link(Some(&space.room.id), cx))
             .child(
                 div().flex_none().min_h(px(56.)).flex().items_center().pl(px(16.)).pr(px(14.)).child(
                     div()
@@ -867,6 +817,7 @@ impl NookApp {
                 .mt(px(8.))
                 .p(px(10.))
                 .rounded(px(16.))
+                .border_1().border_color(colour.opacity(0.35))
                 .bg(t.surface_1)
                 .flex()
                 .flex_col()
@@ -950,7 +901,7 @@ impl NookApp {
         div()
             .id("space-menu")
             .absolute()
-            .top(px(52.))
+            .top(px(104.))
             .left(px(8.))
             .right(px(8.))
             .p(px(6.))
@@ -989,7 +940,7 @@ impl NookApp {
             .items_center()
             .justify_between()
             .gap(px(4.))
-            .pt(px(20.))
+            .pt(px(14.))
             .pb(px(4.))
             .pl(px(8.))
             .pr(px(6.))
@@ -1028,7 +979,7 @@ impl NookApp {
             .text_size(px(15.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.text_secondary)
-            .when(picked, |d| d.bg(t.accent).text_color(t.on_accent).font_weight(FontWeight::BOLD))
+            .when(picked, |d| d.bg(t.accent_soft).text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD))
             .when(news && !picked, |d| d.text_color(t.text_primary).font_weight(FontWeight::SEMIBOLD).child(div().absolute().left(px(-8.)).top(px(15.)).w(px(4.)).h(px(8.)).rounded_r(px(4.)).bg(t.text_primary)))
             .when(!picked, |d| d.hover(move |s| s.bg(t.hover())))
     }
@@ -1143,7 +1094,17 @@ impl NookApp {
                 );
             }
         }
-        div().w(px(248.)).h_full().flex_none().flex().flex_col().bg(t.pane()).child(list)
+        div().w(px(248.)).h_full().flex_none().flex().flex_col().bg(t.pane())
+            .border_l_1().border_color(t.border)
+            .child(
+                div().flex().items_center().justify_between().h(px(60.)).flex_none().px(px(14.))
+                    .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).child("People"))
+                    .child(icon_button("close-people", "close", 16., cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.show_members = false;
+                        cx.notify();
+                    }))),
+            )
+            .child(list)
     }
 
     /// The window's own title bar, as the desktop app draws it: Nook's mark, the title in the
@@ -1166,7 +1127,7 @@ impl NookApp {
                 let words = if mentions > 0 { format!("({mentions}) {words}") } else { words };
                 (Some(crate::widgets::space_face(&space.room.id, &name, &picture, 18., cx)), words)
             }
-            _ if self.welcomed => (None, "Home".into()),
+            _ if self.welcomed && !self.came_over => (None, "Home".into()),
             _ => (None, String::new()),
         };
         let maximized = window.is_maximized();
@@ -1199,7 +1160,7 @@ impl NookApp {
             .w_full()
             .flex()
             .items_center()
-            .bg(t.surface_0)
+            .bg(t.surface_bar)
             .text_color(t.text_muted)
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
