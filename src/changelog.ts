@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-13',
+    title: 'Tag people in the small app',
+    items: [
+      'Type @ in the small app to find somebody and tag them, in chats and in thread replies.',
+      'Tags now stand out in messages, in the colour of the person\'s role.',
+    ],
+  },
+  {
     id: '2026-12-12',
     title: 'Clearer voices and smooth videos',
     items: [
