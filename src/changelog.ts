@@ -17,6 +17,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-14-2',
+    title: 'See how your files are getting on in the small app',
+    items: [
+      'Files you send show how far along they are, and you can cancel. If one doesn’t make it, nothing is lost: press Try again.',
+      'Pictures show how much has loaded, with a blurred preview first. If one doesn’t load, click it to try again.',
+      'Files you download show their progress in the message. Click a saved file to show it in its folder.',
+      'Voice calls lose fewer connections when somebody joins.',
+    ],
+  },
+  {
     id: '2026-12-14',
     title: 'Check for updates and test your servers in the small app',
     items: [
