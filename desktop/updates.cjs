@@ -42,7 +42,7 @@ function compareVersions(a, b) {
   return 0
 }
 
-/** The newest release on GitHub, by its tag, or null. */
+/** The newest release on GitHub with a Mac build, by its tag, or null. */
 async function newestRelease() {
   try {
     const res = await net.fetch(`https://api.github.com/repos/${OWNER}/${REPO}/releases/latest`, {
@@ -50,7 +50,11 @@ async function newestRelease() {
     })
     if (!res.ok) return null
     const body = await res.json()
-    return typeof body.tag_name === 'string' ? body.tag_name.replace(/^v/, '') : null
+    if (typeof body.tag_name !== 'string') return null
+    const version = body.tag_name.replace(/^v/, '')
+    // A release can come without its Mac build: then there is nothing newer for this one yet.
+    const forMac = body.assets?.some((asset) => asset.name?.startsWith(`Nook-${version}-mac-`))
+    return forMac ? version : app.getVersion()
   } catch {
     return null
   }
