@@ -332,6 +332,11 @@ impl NookApp {
         };
         let name_colour = t.level_colour(&row.auth.level_of(&m.author).colour).unwrap_or_else(|| t.name_colour(&m.author));
 
+        // A click on their face or name opens their profile. A webhook has none, and neither does a
+        // conversation opened from Home, which is not in its space.
+        let author = (m.hook.is_none() && self.space().is_some()).then(|| m.author.clone());
+        let name_of = author.clone();
+
         let mut body = div().flex().flex_col().flex_1().min_w_0();
         if let Some(target) = m.reply_to.as_ref() {
             let target = self.by_id.get(target).and_then(|i| self.messages.get(*i)).cloned();
@@ -344,7 +349,15 @@ impl NookApp {
                     .items_baseline()
                     .gap(px(8.))
                     .mb(px(2.))
-                    .child(div().font_weight(FontWeight::BOLD).line_height(px(20.)).text_color(name_colour).child(m.name.clone()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("name-{id}")))
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(px(20.))
+                            .text_color(name_colour)
+                            .when_some(name_of, |d, who| d.cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |this, _, window, cx| this.open_dialog(Dialog::Profile(who.clone()), window, cx))))
+                            .child(m.name.clone()),
+                    )
                     .when(m.hook.is_some(), |d| d.child(div().px(px(5.)).rounded(px(4.)).bg(t.accent_soft).text_color(t.accent_text).text_size(px(10.)).font_weight(FontWeight::BOLD).child("BOT")))
                     .child(div().text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(clock(m.at))),
             );
@@ -538,7 +551,17 @@ impl NookApp {
                 .child(clock(m.at))
                 .into_any_element()
         } else {
-            div().w(px(40.)).flex_none().pt(px(2.)).child(avatar(&m.author, &m.name, picture, 40., cx)).into_any_element()
+            div()
+                .w(px(40.))
+                .flex_none()
+                .pt(px(2.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("face-of-{id}")))
+                        .when_some(author, |d, who| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.open_dialog(Dialog::Profile(who.clone()), window, cx))))
+                        .child(avatar(&m.author, &m.name, picture, 40., cx)),
+                )
+                .into_any_element()
         };
         let picker_open = self.picker_for.as_deref() == Some(id.as_str());
         div()

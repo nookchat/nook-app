@@ -417,8 +417,7 @@ impl NookApp {
             .bg(t.surface_1)
             .border_r_1()
             .border_color(t.border)
-            .child(div().px(px(12.)).font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(20.)).line_height(px(26.)).child("Your settings"))
-            .child(div().px(px(12.)).pb(px(14.)).text_size(px(12.5)).line_height(px(17.)).text_color(t.text_muted).child("Just for you, in every space"));
+            .child(div().px(px(12.)).font_family(DISPLAY).font_weight(FontWeight::BOLD).pb(px(14.)).text_size(px(20.)).line_height(px(26.)).child("Your settings"));
         let mut group = None;
         for (i, (id, label, glyph, heading)) in TABS.iter().enumerate() {
             if i == 0 || group != Some(*heading) {
@@ -822,7 +821,8 @@ impl NookApp {
                 .when(checking, |b| b.opacity(0.5))
                 .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
         };
-        self.section("Nook", cx)
+        let nook = self
+            .section("Nook", cx)
             .child(
                 div()
                     .flex()
@@ -834,19 +834,21 @@ impl NookApp {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(px(14.)).child(format!("Version {} · the native desktop app", update::current())))
+                            .child(div().text_size(px(14.)).child(format!("Version {}n", update::current())))
                             .children(said.map(|words| note(&words, cx))),
                     )
                     .child(update_button),
             )
-            .child(note("Chat, voice and screens, wire-compatible with the web and Electron apps.", cx))
             .child(note(&format!("Your data on this computer: {dir}"), cx))
-            .child(div().flex().child(button("whats-new", "What’s new", Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| this.show_all_changes(cx)))))
             .child(switch_row("tray-close", "Close to the tray", "Close keeps Nook running in the tray. Quit it from the tray icon.", crate::tray::keeps_in_tray(), cx).on_click(cx.listener(|_, _, _, cx| {
                 crate::tray::set_keeps_in_tray(!crate::tray::keeps_in_tray());
                 cx.notify();
-            })))
-            .into_any_element()
+            })));
+        let news = self
+            .section("What’s new", cx)
+            .child(crate::whats_new::entries(&crate::whats_new::newest(5), cx).pt(px(4.)))
+            .child(div().pt(px(6.)).flex().child(button("whats-new", "See every update", Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| this.show_all_changes(cx)))));
+        div().w_full().flex().flex_col().gap(px(16.)).child(nook).child(news).into_any_element()
     }
 
     /// A list to choose a device from, as the web app's select box.
@@ -1081,6 +1083,17 @@ impl NookApp {
                 ),
         );
 
+        let threshold_at = (s.threshold - QUIET_DB) / (LOUD_DB - QUIET_DB);
+        let gate_colour = if s.auto_sensitivity || open { t.good() } else { t.text_muted };
+        let gauge = self.slider("threshold", threshold_at, Some(meter(if engine.is_some() { level } else { 0.0 }, gate_colour).into_any_element()), s.auto_sensitivity, cx);
+        page = page.child(
+            self.section("Input sensitivity", cx)
+                .child(switch_row("auto-sense", "Set the sensitivity for me", "Off: your mic opens only above the line", s.auto_sensitivity, cx).on_click(cx.listener(|this, _, _, cx| {
+                    this.change_mic(|s| s.auto_sensitivity = !s.auto_sensitivity, cx);
+                })))
+                .child(gauge)
+                .child(note("Start the mic test to see your level. Green means the others hear you.", cx)),
+        );
         page = page.child(
             self.section("Voice processing", cx)
                 .child(switch_row("p-echo", "Echo cancellation", "Takes what your speakers play back out of your mic", s.echo, cx).on_click(cx.listener(|this, _, _, cx| this.change_mic(|s| s.echo = !s.echo, cx))))
@@ -1114,17 +1127,6 @@ impl NookApp {
         }
         page = page.child(self.section("Voice changer", cx).child(note("Everybody in your calls hears the voice you pick.", cx)).child(voices));
 
-        let threshold_at = (s.threshold - QUIET_DB) / (LOUD_DB - QUIET_DB);
-        let gate_colour = if s.auto_sensitivity || open { t.good() } else { t.text_muted };
-        let gauge = self.slider("threshold", threshold_at, Some(meter(if engine.is_some() { level } else { 0.0 }, gate_colour).into_any_element()), s.auto_sensitivity, cx);
-        page = page.child(
-            self.section("Input sensitivity", cx)
-                .child(switch_row("auto-sense", "Set the sensitivity for me", "Off: your mic opens only above the line", s.auto_sensitivity, cx).on_click(cx.listener(|this, _, _, cx| {
-                    this.change_mic(|s| s.auto_sensitivity = !s.auto_sensitivity, cx);
-                })))
-                .child(gauge)
-                .child(note("Start the mic test to see your level. Green means the others hear you.", cx)),
-        );
         page.into_any_element()
     }
 }

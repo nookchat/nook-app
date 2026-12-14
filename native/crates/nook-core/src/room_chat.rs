@@ -352,7 +352,7 @@ impl RoomChat {
         self.write("space", obj(vec![("name", json!(js::take_trim(name, 32)))]))
     }
 
-    /// How good voices may be here, in kilobits a second: one of `VOICE_QUALITIES`, or 0 for no limit.
+    /// How good voices may be here, in kilobits a second: one of `VOICE_QUALITIES`, or 0 for the 128 it starts with.
     pub fn set_voice_quality(&mut self, kbps: u32) -> LogEvent {
         self.write("space", obj(vec![("voiceKbps", json!(kbps))]))
     }

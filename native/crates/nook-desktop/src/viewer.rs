@@ -298,6 +298,7 @@ impl NookApp {
                         ViewItem::File { file, .. } => crate::media::again(&crate::media::file_key(file)),
                         ViewItem::Web { url } => crate::media::again(&crate::media::web_key(url)),
                     }
+                    cx.stop_propagation();
                     this.show_item(index, cx);
                 })))
         };
@@ -325,7 +326,7 @@ impl NookApp {
             .gap(px(6.))
             .child(div().flex_1().min_w_0().truncate().text_color(white).font_weight(FontWeight::SEMIBOLD).child(name))
             .when(count > 1, |d| d.child(div().px(px(8.)).text_size(px(13.)).text_color(white.opacity(0.7)).child(format!("{} of {count}", index + 1))))
-            .child(tool("v-zoom-out", "zoom-out").on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.8, cx))))
+            .child(tool("v-zoom-out", "zoom-out").tooltip(crate::emoji::gpui_tooltip("Zoom out")).on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.8, cx))))
             .child(
                 div()
                     .id("v-zoom-fit")
@@ -342,22 +343,37 @@ impl NookApp {
                     .child(if zoom <= 1.0 { "Fit".to_string() } else { format!("{}%", (zoom * 100.0).round()) })
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.0, cx))),
             )
-            .child(tool("v-zoom-in", "zoom-in").on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))))
+            .child(tool("v-zoom-in", "zoom-in").tooltip(crate::emoji::gpui_tooltip("Zoom in")).on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))))
             .child(div().w(px(1.)).h(px(22.)).mx(px(6.)).bg(white.opacity(0.2)))
-            .child(tool("v-save", "download").on_click(cx.listener(|this, _, _, cx| this.save_viewed(cx))))
-            .child(tool("v-close", "close").on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx))));
+            .child(tool("v-save", "download").tooltip(crate::emoji::gpui_tooltip("Save")).on_click(cx.listener(|this, _, _, cx| this.save_viewed(cx))))
+            .child(tool("v-close", "close").tooltip(crate::emoji::gpui_tooltip("Close (Esc)")).on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx))));
 
         // The room the picture has: the window, less the bars above and below.
         let viewport = window.viewport_size();
         let room_w = (f32::from(viewport.width) - 64.0).max(100.0);
         let room_h = (f32::from(viewport.height) - 64.0 - if item.is_video() && !item.is_gif() { 72.0 } else { 0.0 } - 32.0).max(100.0);
         // Its own size, made smaller only when it does not fit, never stretched; then the zoom.
+        // A click on it stays on it: it pauses a video, and another plays it again.
+        let pauses = player.clone().filter(|_| !item.is_gif());
+        let view = cx.entity().downgrade();
         let sized = move |natural: Option<(u32, u32)>, element: gpui::Img| -> AnyElement {
             match natural {
                 Some((w, h)) if w > 0 && h > 0 => {
                     let fit = (room_w / w as f32).min(room_h / h as f32).min(1.0);
                     let scale = fit * zoom;
-                    element.w(px(w as f32 * scale)).h(px(h as f32 * scale)).flex_none().into_any_element()
+                    div()
+                        .id("viewer-shown")
+                        .flex_none()
+                        .when(pauses.is_some(), |d| d.cursor_pointer())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(p) = &pauses {
+                                p.toggle();
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            }
+                        })
+                        .child(element.w(px(w as f32 * scale)).h(px(h as f32 * scale)).flex_none())
+                        .into_any_element()
                 }
                 _ => element.size_full().object_fit(ObjectFit::Contain).into_any_element(),
             }
@@ -413,14 +429,9 @@ impl NookApp {
                     cx.stop_propagation();
                 }
             }))
+            // A click beside the picture or video puts it away.
+            .on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx)))
             .child(div().min_w_full().min_h_full().p(px(16.)).flex().items_center().justify_center().child(shown))
-            // A click anywhere on a video pauses it, and another plays it again.
-            .when_some(player.clone().filter(|_| !item.is_gif()), |d, p| {
-                d.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
-                    p.toggle();
-                    cx.notify();
-                }))
-            })
             .when(count > 1, |d| {
                 let arrow = |id: &'static str, glyph: &'static str| {
                     div()

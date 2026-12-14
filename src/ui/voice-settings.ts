@@ -357,6 +357,12 @@ export function voiceSettings(processing: HTMLElement | null = null): HTMLElemen
       h('div', { class: 'mic-test' }, [h('div', { class: 'row wrap' }, [testButton, hearButton]), which]),
     ),
     section(
+      'Input sensitivity',
+      autoSwitch,
+      gauge,
+      h('div', { class: 'tiny faint', text: 'Start the mic test to see your level. Green means the others hear you.' }),
+    ),
+    section(
       'Your equalizer',
       h('div', { class: 'tiny faint', text: 'Shapes your voice as everybody hears it. Try it with the mic test and Hear yourself.' }),
       eqEditor(
@@ -372,12 +378,6 @@ export function voiceSettings(processing: HTMLElement | null = null): HTMLElemen
         previewButton,
         previewNote,
       ]),
-    ),
-    section(
-      'Input sensitivity',
-      autoSwitch,
-      gauge,
-      h('div', { class: 'tiny faint', text: 'Start the mic test to see your level. Green means the others hear you.' }),
     ),
     processing ? section('Voice processing', processing) : null,
     section('Connection', h('div', { class: 'row wrap' }, [relayButton]), results),

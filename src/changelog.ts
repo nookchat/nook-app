@@ -17,6 +17,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-14-3',
+    title: 'A home page worth opening',
+    items: [
+      'Home in the small app shows the latest from all your spaces, with your spaces on the left. Make or join one from there.',
+      'Shared screens always fit, with nothing cut off. In the small app, point at a button to see what it does.',
+      'In the small app, click beside a picture or video to close it, and click a face or name in the chat to see who it is.',
+      'Voices can go up to 256 kbps in the small app. Pick it in Space settings, Voice & video quality.',
+      'Settings are tidier: input sensitivity comes right after the mic test, and what’s new is there to read in About.',
+    ],
+  },
+  {
     id: '2026-12-14-2',
     title: 'See how your files are getting on in the small app',
     items: [

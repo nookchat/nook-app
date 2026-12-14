@@ -71,7 +71,13 @@ try {
   const surface = alice.locator('.stage-tile .surface').first()
   await surface.waitFor({ timeout: 10_000 })
   await surface.hover()
-  check('the picture is at actual size, with the zoom buttons', (await surface.getAttribute('data-mode')) === 'actual' && (await surface.locator('.zoom-label').isVisible()))
+  check('the picture has the zoom buttons', (await surface.getAttribute('data-mode')) === 'actual' && (await surface.locator('.zoom-label').isVisible()))
+  const gaps = await surface.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const v = el.querySelector('video').getBoundingClientRect()
+    return { over: Math.max(box.left - v.left, box.top - v.top, v.right - box.right, v.bottom - box.bottom), short: Math.min(box.width - v.width, box.height - v.height) }
+  })
+  check('all of it shows, as big as the box allows', gaps.over <= 2 && Math.abs(gaps.short) <= 2, JSON.stringify(gaps))
   check('and no other way to fit it', (await surface.locator('button[title*="(Z)"]').count()) === 0)
   // Your own screen's tag says what goes out to the others, not whose it is.
   const ownTag = (await alice.locator('.stage-tile .stage-tag:not(.hidden)').first().textContent().catch(() => '')) ?? ''
@@ -86,7 +92,7 @@ try {
   await surface.locator('button[aria-label="Zoom in"]').click()
   await surface.locator('button[aria-label="Zoom in"]').click({ delay: 10 })
   await alice.waitForTimeout(150)
-  check('two quick presses zoom twice, and do not leave actual size', (await surface.getAttribute('data-mode')) === 'actual' && parseInt(await label()) > parseInt(once), `${await surface.getAttribute('data-mode')} ${await label()}`)
+  check('two quick presses zoom twice, and stay on the picture', (await surface.getAttribute('data-mode')) === 'actual' && parseInt(await label()) > parseInt(once), `${await surface.getAttribute('data-mode')} ${await label()}`)
   const high = await label()
   await surface.locator('button[aria-label="Zoom out"]').click()
   await alice.waitForTimeout(150)

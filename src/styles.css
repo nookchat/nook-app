@@ -3315,19 +3315,38 @@ button.start {
   padding: 8px 10px 8px 14px;
 }
 
-/* Space settings, Members: a face and a name, then Remove and the level. */
+/* Space settings, Members: a face and a name, then Remove, Ban and the level, each in a column of
+   its own, so they line up from one person to the next, with a gap where you may not. */
 .member-who {
   gap: 10px;
   min-width: 0;
 }
 
 .member-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px 60px 150px;
   gap: 10px;
 }
 
+.member-row > button {
+  width: 100%;
+  padding-inline: 0;
+}
+
 .member-level {
-  flex: 0 0 auto;
-  width: 150px;
+  width: 100%;
+}
+
+/* A level you may not change starts where the words in the others do. */
+.member-level-fixed {
+  padding-left: 12px;
+}
+
+@media (max-width: 560px) {
+  .member-row {
+    grid-template-columns: minmax(0, 1fr) 64px 40px 104px;
+    gap: 6px;
+  }
 }
 
 .members-filter {

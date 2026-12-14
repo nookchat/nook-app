@@ -32,6 +32,9 @@ const MOST_WAITING: usize = FRAME * 12;
 /// the sound itself, for one channel.
 pub const VOICE_BITRATE: i32 = 128_000;
 
+/// The most a space may ask for. Opus itself stops at 260 for one channel.
+pub const MOST_VOICE_BITRATE: i32 = 256_000;
+
 /// Opus, from the C library turned into Rust.
 pub struct Encoder(*mut unsafe_libopus::OpusEncoder, i32);
 unsafe impl Send for Encoder {}
@@ -984,6 +987,27 @@ mod tests {
         let each = started.elapsed() / frames as u32;
         // 20ms of sound must take well under 20ms to clean, even in a slow build.
         assert!(each < Duration::from_millis(10), "{each:?} for each 20ms");
+    }
+
+    #[test]
+    fn the_most_a_space_may_ask_for_is_sent() {
+        let sent = |bitrate: i32| {
+            let mut enc = Encoder::new().unwrap();
+            let mut dec = Decoder::new().unwrap();
+            enc.keep_to(bitrate);
+            let mut bytes = 0;
+            for n in 0..100 {
+                let frame: Vec<i16> = (0..FRAME).map(|i| ((((n * FRAME + i) as f32 * 0.05).sin() * 0.3 + (rand::random::<f32>() - 0.5) * 0.4) * 16000.0) as i16).collect();
+                let packet = enc.encode(&frame).unwrap();
+                // One packet of the network, with room for what goes round it.
+                assert!(packet.len() < 1150, "{}", packet.len());
+                assert_eq!(dec.decode(&packet).len(), FRAME);
+                bytes += packet.len();
+            }
+            bytes as i32 * 8 / 2 // two seconds
+        };
+        let (usual, most) = (sent(VOICE_BITRATE), sent(MOST_VOICE_BITRATE));
+        assert!(usual < 140_000 && most > 240_000, "{usual} and {most} bits a second");
     }
 
     #[test]

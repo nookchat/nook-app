@@ -70,7 +70,7 @@ pub fn set_show_words(on: bool) {
 }
 
 /// Muted spaces and channels, shared with the other apps through synced settings.
-fn channel_muted(room: &str, channel: &str) -> bool {
+pub fn channel_muted(room: &str, channel: &str) -> bool {
     let Some(muted) = store().get_json(MUTED_KEY) else { return false };
     let in_list = |v: Option<&serde_json::Value>, want: &str| v.and_then(|l| l.as_array()).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(want)));
     in_list(muted.get("spaces"), room) || in_list(muted.get("channels").and_then(|c| c.get(room)), channel)

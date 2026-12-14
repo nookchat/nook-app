@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use nook_core::log::Quality;
 
-/// 0 is no limit.
+/// 0 is as Nook sends it: see `VOICE_BITRATE`.
 static VOICE_KBPS: AtomicU32 = AtomicU32::new(0);
 static SCREEN_ROWS: AtomicU32 = AtomicU32::new(0);
 
@@ -18,7 +18,7 @@ pub fn set(q: Quality) {
 pub fn voice_bitrate() -> i32 {
     match VOICE_KBPS.load(Ordering::Relaxed) {
         0 => crate::audio::VOICE_BITRATE,
-        kbps => (kbps as i32 * 1000).min(crate::audio::VOICE_BITRATE),
+        kbps => (kbps as i32 * 1000).min(crate::audio::MOST_VOICE_BITRATE),
     }
 }
 
@@ -51,8 +51,10 @@ mod tests {
         assert!(screen_for(720).bitrate < screen_for(1080).bitrate && screen_for(480).width < screen_for(720).width);
         set(Quality { voice_kbps: 64, screen_rows: 720 });
         assert_eq!((voice_bitrate(), screen().width), (64_000, 1280));
+        set(Quality { voice_kbps: 256, screen_rows: 0 });
+        assert_eq!(voice_bitrate(), 256_000);
         set(Quality { voice_kbps: 999, screen_rows: 0 });
-        assert_eq!(voice_bitrate(), crate::audio::VOICE_BITRATE);
+        assert_eq!(voice_bitrate(), crate::audio::MOST_VOICE_BITRATE);
         set(Quality::default());
         assert_eq!((voice_bitrate(), screen().width), (crate::audio::VOICE_BITRATE, 1920));
     }

@@ -31,6 +31,7 @@ try {
   const web = await about(false)
   const text = await web.locator('.settings-page').innerText()
   check('the page shows its version', text.includes(VERSION), text.slice(0, 80))
+  check('with no letter after it, and what changed under it', !text.includes(`${VERSION}e`) && (await web.locator('.settings-page .whats-new-entry').count()) === 5)
   const link = await web.getAttribute('a:has-text("Releases on GitHub")', 'href')
   check('and links to the releases', link === 'https://github.com/nookchat/nook-app/releases', link)
   check('a browser offers the desktop app to download, with none of its own settings', text.includes('Download for') && !text.includes('Close to the tray'), text)
@@ -46,7 +47,8 @@ try {
 
   const desk = await about(true)
   await desk.waitForFunction(() => document.querySelector('.settings-page')?.textContent?.includes('9.9.8'))
-  check('the desktop app shows its own version', true)
+  const own = await desk.locator('.settings-page').innerText()
+  check('the desktop app shows its own version, with an e after it', own.includes('9.9.8e') && own.includes(`${VERSION}e`), own.slice(0, 120))
   await desk.locator('.settings-page button:text-is("Check for updates")').nth(1).click()
   await desk.waitForSelector('button:text-is("Restart to update"):visible')
   check('a downloaded update offers a restart', (await desk.locator('.settings-page').innerText()).includes('9.9.9 has downloaded'))

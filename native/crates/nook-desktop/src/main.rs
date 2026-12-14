@@ -26,6 +26,7 @@ mod emoji;
 mod emoji_data;
 mod format;
 mod gif;
+mod home;
 mod media;
 mod mentions;
 mod commands;
