@@ -277,7 +277,7 @@ async fn pull_lines(peer: &'static str) -> Result<(), Fail> {
         take_claim(room, hash).await?;
     }
     for (room, bodies) in by_room {
-        append(&room, bodies, peer, None).await?;
+        append(&room, bodies, peer).await?;
     }
     if page.at != after {
         Cursor::Lines.keep(peer, page.at).await?;

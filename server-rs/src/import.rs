@@ -43,10 +43,10 @@ async fn import_room(room: &str) -> Result<(), Fail> {
             batch.push(line);
         }
         if batch.len() == BATCH {
-            append(room, std::mem::take(&mut batch), "import", None).await?;
+            append(room, std::mem::take(&mut batch), "import").await?;
         }
     }
-    append(room, batch, "import", None).await?;
+    append(room, batch, "import").await?;
     Ok(())
 }
 

@@ -261,7 +261,7 @@ async fn post(hook: &Hook, kind: &str, body: Map<String, Value>) -> Result<Value
     }
     name_pictures(&body);
     let event = sign(hook, kind, body)?;
-    append(&hook.room, vec![seal_line(&hook.key, &event)?], "", None).await?;
+    append(&hook.room, vec![seal_line(&hook.key, &event)?], "").await?;
     Ok(event)
 }
 

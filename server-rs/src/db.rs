@@ -48,6 +48,9 @@ fn settings(raw: &str) -> Result<(tokio_postgres::Config, Tls), String> {
         url.set_query(None);
         if !kept.is_empty() {
             url.query_pairs_mut().extend_pairs(kept);
+            // The driver reads %20 as a space, and + as a plus. A plus of its own is %2B by now.
+            let query = url.query().unwrap_or("").replace('+', "%20");
+            url.set_query(Some(&query));
         }
         plain = url.to_string();
     }

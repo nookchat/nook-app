@@ -62,6 +62,22 @@ impl Incoming {
     }
 }
 
+/// Files that were on their way in when the server stopped: nobody finishes them.
+pub async fn clear_incoming() {
+    let _ = fs::remove_dir_all(CONFIG.files.join("incoming")).await;
+}
+
+/// Has the database know of a file in its place, for the peers and for the space's limit.
+async fn note(room: &str, kept: &Kept) -> Result<(), Fail> {
+    db().await?
+        .query_typed(
+            "insert into files (room, id, size) values ($1, $2, $3) on conflict do nothing",
+            &[(&room, Type::TEXT), (&kept.id, Type::TEXT), (&(kept.size as i64), Type::INT8)],
+        )
+        .await?;
+    Ok(())
+}
+
 impl Drop for Incoming {
     fn drop(&mut self) {
         // Once it has been put in its place there is nothing here to remove.
@@ -121,6 +137,8 @@ where
         return Err(Fail::Other(format!("a file sent on as {} was really {}", &expected[..12], &kept.id[..12])));
     }
     if size_of(room, &kept.id).await.is_some() {
+        // It may have been put in its place while the database was away.
+        note(room, &kept).await?;
         return Ok(kept);
     }
     if held_by(room).await? + kept.size > CONFIG.max_room_file_bytes {
@@ -133,12 +151,7 @@ where
         let place = path_of(&room, &kept.id);
         fs::create_dir_all(CONFIG.files.join(&room)).await?;
         fs::rename(&incoming.0, &place).await?;
-        db().await?
-            .query_typed(
-                "insert into files (room, id, size) values ($1, $2, $3) on conflict do nothing",
-                &[(&room, Type::TEXT), (&kept.id, Type::TEXT), (&(kept.size as i64), Type::INT8)],
-            )
-            .await?;
+        note(&room, &kept).await?;
         Ok(kept)
     })
     .await?

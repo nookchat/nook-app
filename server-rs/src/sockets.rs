@@ -46,6 +46,8 @@ const MAX_QUEUED: usize = 16 * 1024 * 1024;
 const MAX_INBOUND: usize = 16 * 1024 * 1024;
 /// A page of history waits for the one before it to go out, past this.
 const DRAIN_AT: usize = 1024 * 1024;
+/// What a frame costs here beyond its own bytes, counted against both limits: empty ones are not free.
+const ITEM_COST: usize = 128;
 /// A socket with bytes waiting that has taken none of them in this long is dropped.
 const STUCK: Duration = Duration::from_secs(60);
 /// Signals a socket may send: bytes a second, and the most at once. Far over what a call needs.
@@ -79,8 +81,17 @@ impl Sock {
         if self.gone() {
             return;
         }
-        self.queued.fetch_add(frame.len(), Ordering::Relaxed);
+        self.queued.fetch_add(frame.len() + ITEM_COST, Ordering::Relaxed);
         let _ = self.out.send(frame);
+    }
+
+    /// As `write`, but a socket that does not read what it has is dropped instead.
+    fn answer(&self, frame: Bytes) {
+        if self.queued.load(Ordering::Relaxed) > MAX_QUEUED {
+            self.dead.cancel();
+        } else {
+            self.write(frame);
+        }
     }
 
     /// Waits until what is queued has mostly gone out, or the socket has.
@@ -213,15 +224,13 @@ impl Member {
             return;
         }
         if live && self.streaming {
-            self.held_bytes += frame.len();
+            self.held_bytes += frame.len() + ITEM_COST;
             self.held.push(frame);
             if self.held_bytes > MAX_QUEUED {
                 self.sock.dead.cancel();
             }
-        } else if self.sock.queued.load(Ordering::Relaxed) > MAX_QUEUED {
-            self.sock.dead.cancel();
         } else {
-            self.sock.write(frame);
+            self.sock.answer(frame);
         }
     }
 }
@@ -366,17 +375,22 @@ impl Hub {
             if sock.gone() {
                 continue;
             }
-            if !open.alive {
+            let flushed = sock.flushed.load(Ordering::Relaxed);
+            let moving = flushed > open.flushed && sock.queued.load(Ordering::Relaxed) > DRAIN_AT;
+            if !open.alive && !moving {
                 sock.dead.cancel();
                 continue;
             }
             // Bytes waiting, and none of them taken for a while: a page that stopped reading.
-            let flushed = sock.flushed.load(Ordering::Relaxed);
             if sock.queued.load(Ordering::Relaxed) == 0 || flushed > open.flushed {
                 open.flushed = flushed;
                 open.flushed_at = Instant::now();
             } else if open.flushed_at.elapsed() > STUCK {
                 sock.dead.cancel();
+                continue;
+            }
+            if !open.alive {
+                // A long history on a slow link: the last ping is still behind it.
                 continue;
             }
             open.alive = false;
@@ -436,31 +450,40 @@ pub fn peer_gone(peer: &str) {
     HUB.lock().drop_remote(|held, _| held == peer);
 }
 
-/// New lines were kept in a space: everybody in it gets them, but the socket that wrote them.
-pub fn told(room: &str, last: i64, lines: &[&str], writer: Option<u64>) {
+/// New lines were kept in a space: everybody in it gets them. So does whoever wrote them: the next
+/// line's number covers theirs, and their device would never ask for it again.
+pub fn told(room: &str, last: i64, lines: &[&str]) {
     if !HUB.lock().rooms.contains_key(room) {
         return;
     }
     let json = json!({ "t": "ev", "at": last, "lines": lines }).to_string();
-    HUB.lock().to_room(room, &json, writer);
+    HUB.lock().to_room(room, &json, None);
 }
 
-/// Ends the holding back of a member's frames, however its history ended, and lets them go.
-struct Streaming<'a>(&'a Sock, &'a Room);
+/// Ends the holding back of a member's frames and lets them go. If the history did not all go out,
+/// the socket ends with it: what was held would cover lines that never went.
+struct Streaming<'a> {
+    sock: &'a Sock,
+    room: &'a Room,
+    whole: bool,
+}
 
 impl<'a> Streaming<'a> {
     fn start(sock: &'a Sock, room: &'a Room) -> Self {
         if let Some(member) = HUB.lock().rooms.get_mut(room).and_then(|m| m.get_mut(&sock.id)) {
             member.streaming = true;
         }
-        Streaming(sock, room)
+        Streaming { sock, room, whole: false }
     }
 }
 
 impl Drop for Streaming<'_> {
     fn drop(&mut self) {
+        if !self.whole {
+            self.sock.dead.cancel();
+        }
         let mut hub = HUB.lock();
-        let Some(member) = hub.rooms.get_mut(self.1).and_then(|m| m.get_mut(&self.0.id)) else { return };
+        let Some(member) = hub.rooms.get_mut(self.room).and_then(|m| m.get_mut(&self.sock.id)) else { return };
         member.streaming = false;
         member.held_bytes = 0;
         for frame in std::mem::take(&mut member.held) {
@@ -471,7 +494,7 @@ impl Drop for Streaming<'_> {
 
 /// Sends a socket the history of a space from a place, a page at a time, then who is here.
 async fn stream(sock: &Arc<Sock>, room: &Room, from: i64, live: bool) -> Result<(), Fail> {
-    let _streaming = Streaming::start(sock, room);
+    let mut streaming = Streaming::start(sock, room);
     let mut cursor = from;
     loop {
         // The next page is read only once the last one is mostly out: a page that does not read
@@ -491,6 +514,7 @@ async fn stream(sock: &Arc<Sock>, room: &Room, from: i64, live: bool) -> Result<
         }
     }
     if !live {
+        streaming.whole = true;
         return Ok(());
     }
     {
@@ -507,7 +531,9 @@ async fn stream(sock: &Arc<Sock>, room: &Room, from: i64, live: bool) -> Result<
     }
     let top = newest(room).await?;
     // `top` lets a device that kept lines see that this server holds fewer: it was started over.
-    HUB.lock().deliver(sock.id, room, &json!({ "t": "live", "at": cursor.max(top), "top": top }).to_string(), false);
+    // `at` is what was sent, not `top`: a line newer than that is held here, and goes out next.
+    HUB.lock().deliver(sock.id, room, &json!({ "t": "live", "at": cursor, "top": top }).to_string(), false);
+    streaming.whole = true;
     Ok(())
 }
 
@@ -549,8 +575,15 @@ async fn on_message(sock: &Arc<Sock>, single: Option<&Room>, payload: &[u8]) -> 
         }
         if !hub.join(sock, &room) {
             let refusal = json!({ "t": "nack", "code": "full", "message": "Too many connections." }).to_string();
-            sock.write(message(&refusal, &room, sock.single));
+            sock.answer(message(&refusal, &room, sock.single));
             return Ok(());
+        }
+        // What happens from here on is held until the history has gone out: a live line that came
+        // first would have the client think it had everything before it.
+        if kind == "hello" || kind == "get" {
+            if let Some(member) = hub.rooms.get_mut(&room).and_then(|m| m.get_mut(&sock.id)) {
+                member.streaming = true;
+            }
         }
     }
 
@@ -569,7 +602,7 @@ async fn on_message(sock: &Arc<Sock>, single: Option<&Room>, payload: &[u8]) -> 
             }
             let lines = said.get("lines").and_then(Value::as_array).into_iter().flatten();
             let lines = lines.filter_map(Value::as_str).filter(|l| is_line(l)).map(String::from).collect();
-            let at = match append(&room, lines, "", Some(sock.id)).await?.last {
+            let at = match append(&room, lines, "").await?.last {
                 Some(at) => at,
                 None => newest(&room).await?,
             };
@@ -688,7 +721,7 @@ async fn read_frames(from: OwnedReadHalf, mut buf: BytesMut, sock: &Arc<Sock>, t
                     }
                 }
                 Next::Frame { payload, .. } => {
-                    let cost = payload.len().max(1) as u32;
+                    let cost = (payload.len() + ITEM_COST) as u32;
                     let permit = tokio::select! {
                         permit = room_for.clone().acquire_many_owned(cost) => permit.ok()?,
                         _ = sock.dead.cancelled() => return None,
@@ -749,16 +782,18 @@ async fn write_frames(mut to: OwnedWriteHalf, mut from: mpsc::UnboundedReceiver<
             return;
         };
         let mut left = wrote;
+        let mut done = wrote;
         while let Some(frame) = waiting.front_mut() {
             if left < frame.len() {
                 frame.advance(left);
                 break;
             }
             left -= frame.len();
+            done += ITEM_COST;
             waiting.pop_front();
         }
         sock.flushed.fetch_add(wrote as u64, Ordering::Relaxed);
-        if sock.queued.fetch_sub(wrote, Ordering::Relaxed) - wrote < DRAIN_AT {
+        if sock.queued.fetch_sub(done, Ordering::Relaxed) - done < DRAIN_AT {
             sock.moved.notify_waiters();
         }
     }
@@ -789,7 +824,11 @@ async fn run(stream: TcpStream, early: Bytes, sock: Arc<Sock>, frames: mpsc::Unb
     tokio::spawn(async move {
         while let Some((payload, _permit)) = handed.recv().await {
             if let Err(err) = on_message(&handler, single.as_ref(), &payload).await {
-                eprintln!("[nook] {}", err.text());
+                // The client sends again what got no answer, and asks again for what it missed, only
+                // on a new socket. Left open, this one would have it wait for ever.
+                eprintln!("[nook] a socket ends: {}", err.text());
+                handler.dead.cancel();
+                return;
             }
         }
     });

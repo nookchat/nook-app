@@ -135,7 +135,7 @@ async fn write_events(ask: &mut Ask<'_>, room: &str) -> Result<Answer, Fail> {
     };
     let clean: Vec<String> = list.iter().filter_map(Value::as_str).filter(|l| is_line(l)).map(String::from).collect();
     let added = clean.len();
-    let fresh = append(room, clean, "", None).await?;
+    let fresh = append(room, clean, "").await?;
     let mut said = json!({ "added": added, "fresh": fresh.count });
     if let Some(at) = fresh.last {
         said["at"] = at.into();

@@ -237,7 +237,8 @@ async function stream(member, from, live) {
       deliver(member, hereNow(member.room), false)
       const top = await newest(member.room)
       // `top` lets a device that kept lines see that this server holds fewer: it was started over.
-      deliver(member, { t: 'live', at: Math.max(cursor, top), top }, false)
+      // `at` is what was sent, not `top`: a line newer than that is held here, and goes out next.
+      deliver(member, { t: 'live', at: cursor, top }, false)
     }
   } finally {
     member.streaming = false
@@ -296,7 +297,7 @@ async function onMessage(socket, single, payload) {
       const lines = (Array.isArray(message.lines) ? message.lines : []).filter(
         (e) => typeof e === 'string' && e.length > 0 && e.length <= MAX_LINE,
       )
-      const fresh = await append(room, lines, '', member)
+      const fresh = await append(room, lines)
       const at = fresh.length ? fresh[fresh.length - 1].seq : await newest(room)
       deliver(member, { t: 'ack', id, at })
       return
@@ -328,9 +329,11 @@ async function onMessage(socket, single, payload) {
   }
 }
 
-kept.on('lines', (room, rows, writer) => {
+// Whoever wrote them gets them too: the next line's number covers theirs, and their device would
+// never ask for it again.
+kept.on('lines', (room, rows) => {
   if (!roomMembers.has(room)) return
-  toRoom(room, { t: 'ev', at: rows[rows.length - 1].seq, lines: rows.map((r) => r.body) }, writer)
+  toRoom(room, { t: 'ev', at: rows[rows.length - 1].seq, lines: rows.map((r) => r.body) })
 })
 
 /** Open sockets from each address. */

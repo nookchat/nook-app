@@ -102,7 +102,7 @@ try {
 
   // Listed rather than opened: opening a database makes it.
   const databases = await alice.evaluate(async () => (await indexedDB.databases()).map((d) => d.name))
-  check('nothing about the space is written down in the browser', databases.length === 0, databases.join(' '))
+  check('only the sealed copy is kept in the browser', databases.every((name) => name === 'nook-cache'), databases.join(' '))
 
   const people = await alice
     .waitForFunction(() => document.querySelector('.status-bar')?.dataset.here === '2', null, {

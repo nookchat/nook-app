@@ -31,7 +31,8 @@ pub fn fits(text: &str, most: usize) -> bool {
 }
 
 pub fn is_line(text: &str) -> bool {
-    !text.is_empty() && fits(text, MAX_LINE)
+    // Postgres keeps no text with a zero in it.
+    !text.is_empty() && fits(text, MAX_LINE) && !text.contains('\0')
 }
 
 static CLAIMS: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(Default::default);
@@ -97,17 +98,17 @@ pub async fn finish() {
     let _turn = WRITING.lock().await;
 }
 
-/// Keeps lines, and tells the sockets in the space, but `writer`, about the new ones. Once it
+/// Keeps lines, and tells the sockets in the space about the new ones. Once it
 /// has begun it ends, whether or not whoever asked still waits.
-pub async fn append(room: &str, lines: Vec<String>, origin: &str, writer: Option<u64>) -> Result<Fresh, Fail> {
+pub async fn append(room: &str, lines: Vec<String>, origin: &str) -> Result<Fresh, Fail> {
     if lines.is_empty() {
         return Ok(Fresh::default());
     }
     let (room, origin) = (room.to_string(), origin.to_string());
-    tokio::spawn(async move { append_now(&room, &lines, &origin, writer).await }).await?
+    tokio::spawn(async move { append_now(&room, &lines, &origin).await }).await?
 }
 
-async fn append_now(room: &str, lines: &[String], origin: &str, writer: Option<u64>) -> Result<Fresh, Fail> {
+async fn append_now(room: &str, lines: &[String], origin: &str) -> Result<Fresh, Fail> {
     let hashes: Vec<Vec<u8>> = lines.iter().map(|l| sha256(l.as_bytes())).collect();
     let _turn = WRITING.lock().await;
     let mut client = db().await?;
@@ -147,7 +148,7 @@ async fn append_now(room: &str, lines: &[String], origin: &str, writer: Option<u
 
     let last: i64 = rows[rows.len() - 1].get(0);
     let bodies: Vec<&str> = rows.iter().map(|r| r.get(1)).collect();
-    sockets::told(room, last, &bodies, writer);
+    sockets::told(room, last, &bodies);
     KEPT.send_modify(|n| *n += 1);
     Ok(Fresh { count: rows.len(), last: Some(last) })
 }
@@ -236,7 +237,7 @@ async fn turn_for(id: &str) -> tokio::sync::MutexGuard<'static, ()> {
 /// Keeps a record, or says the token is not the one it was claimed with. The newest `updated`
 /// wins, so two servers that each took a write agree on one.
 pub async fn put_person(id: &str, token: &str, blob: &str) -> Result<bool, Fail> {
-    let updated = now_ms();
+    let mut updated = now_ms();
     let hash = sha256(token.as_bytes());
     let _turn = turn_for(id).await;
     let client = db().await?;
@@ -245,14 +246,14 @@ pub async fn put_person(id: &str, token: &str, blob: &str) -> Result<bool, Fail>
         if !same(row.get(0), &hash) {
             return Ok(false);
         }
-        if updated > row.get::<_, i64>(1) {
-            client
-                .query_typed(
-                    "update people set blob = $2, updated = $3, change = nextval('people_change_seq') where id = $1",
-                    &[(&id, Type::TEXT), (&blob, Type::TEXT), (&updated, Type::INT8)],
-                )
-                .await?;
-        }
+        // The newest wins even when the one held came from a peer whose clock is ahead.
+        updated = updated.max(row.get::<_, i64>(1) + 1);
+        client
+            .query_typed(
+                "update people set blob = $2, updated = $3, change = nextval('people_change_seq') where id = $1",
+                &[(&id, Type::TEXT), (&blob, Type::TEXT), (&updated, Type::INT8)],
+            )
+            .await?;
         return Ok(true);
     }
     client

@@ -23,6 +23,7 @@ mod webhooks;
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use hyper::server::conn::http1;
@@ -63,13 +64,46 @@ fn listen_everywhere(port: u16) -> std::io::Result<TcpListener> {
     }
 }
 
+/// Requests that have not been answered yet.
+static ANSWERING: AtomicUsize = AtomicUsize::new(0);
+/// How long they get to end when the server stops.
+const LAST_ANSWERS: Duration = Duration::from_secs(3);
+
+struct Answering;
+
+impl Answering {
+    fn new() -> Self {
+        ANSWERING.fetch_add(1, Ordering::SeqCst);
+        Answering
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        ANSWERING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn answers_end() {
+    while ANSWERING.load(Ordering::SeqCst) > 0 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The last answer is written out after it is made.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
 async fn serve(stream: TcpStream, peer: SocketAddr) {
     let _ = stream.set_nodelay(true);
-    let answer = service_fn(move |req| async move { Ok::<_, Infallible>(api::handle(req, peer.ip()).await) });
+    let answer = service_fn(move |req| async move {
+        let _answering = Answering::new();
+        Ok::<_, Infallible>(api::handle(req, peer.ip()).await)
+    });
     // What goes wrong here is the other end going away.
     let _ = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(QUIET)
+        // A caller that sends its request and hangs up, as many webhooks do, still has it done.
+        .half_close(true)
         .serve_connection(TokioIo::new(stream), answer)
         .with_upgrades()
         .await;
@@ -122,6 +156,7 @@ async fn start() -> Result<(), Fail> {
     db::ready().await?;
     db::migrate().await?;
     import::import_files().await?;
+    files::clear_incoming().await;
     let listener = listen_everywhere(CONFIG.port)?;
     say_hello();
     cluster::start();
@@ -156,7 +191,8 @@ async fn start() -> Result<(), Fail> {
     }
     drop(listener);
     sockets::close_all();
-    // What is being written gets a moment to end. Quiet connections would wait for ever.
+    // What is being answered and written gets a moment to end. Quiet connections would wait for ever.
+    let _ = tokio::time::timeout(LAST_ANSWERS, answers_end()).await;
     let _ = tokio::time::timeout(Duration::from_secs(1), store::finish()).await;
     db::close();
     Ok(())

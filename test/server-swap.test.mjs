@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { connect } from 'node:net'
 import { check, finish, poll, stoppedEarly, wait } from './harness.mjs'
 import { freshDatabase, sql, startServer } from './pg.mjs'
 
@@ -72,11 +73,43 @@ try {
   check('a database that dropped every connection is used again', after && server.child.exitCode === null)
   check('and the sockets stayed', (await poll(() => heard > 0, 2000, 50)) && ws.readyState === 1, `${heard} heard`)
   ws.close()
+
+  // A write or a history that fails has to end the socket: a client asks again only on a new one.
+  const failing = async (message) => {
+    const socket = new WebSocket(`${server.url.replace('http', 'ws')}/api/v1/spaces/${room}/socket`)
+    const got = []
+    socket.onmessage = (ev) => got.push(JSON.parse(ev.data))
+    await new Promise((ok) => (socket.onopen = ok))
+    socket.send(JSON.stringify(message))
+    const ended = await poll(() => socket.readyState === 3, 4000, 50)
+    socket.close()
+    return ended && !got.some((m) => m.t === 'ack' || m.t === 'live')
+  }
+  await sql(database, 'alter table lines rename to lines_away')
+  const putEnds = await failing({ t: 'put', id: '1', lines: ['never kept'], w: 'mine' })
+  const helloEnds = await failing({ t: 'hello', from: 0 })
+  await sql(database, 'alter table lines_away rename to lines')
+  check('a line the database could not take ends the socket, so the client sends it again', putEnds)
+  check('and so does a history that could not be read', helloEnds)
+
+  // A caller that sends its request and hangs up still has it done.
+  const said = JSON.stringify(['said and gone'])
+  const { port } = new URL(server.url)
+  await new Promise((done) => {
+    const caller = connect(Number(port), '127.0.0.1', () => {
+      caller.write(`POST /api/v1/spaces/${room}/events HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\nx-nook-write: mine\r\ncontent-length: ${said.length}\r\n\r\n${said}`)
+      caller.end()
+      caller.on('close', done)
+      caller.on('error', done)
+      caller.resume()
+    })
+  })
+  check('a caller that hangs up at once still has its line kept', await poll(async () => (await lines(server.url)).includes('said and gone'), 3000, 50))
   await stop(server)
 
   server = await start('node', 8911, env)
   running.push(server)
-  check('the Node server takes it back', (await lines(server.url)).join() === 'from node,from rust,after the drop')
+  check('the Node server takes it back', (await lines(server.url)).join() === 'from node,from rust,after the drop,said and gone')
   check('with the file the Rust server kept', (await api(server.url, `spaces/${room}/files/${second.id}`)).body.toString() === 'from rust')
   const versions = await sql(database, 'select version from schema_version order by version')
   check('and the schema is as it was', versions.map((r) => r.version).join() === '1,2,3,4,5')
