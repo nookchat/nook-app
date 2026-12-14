@@ -6,7 +6,8 @@ same files. Either can take the other's place, and they can follow each other
 in a cluster. What the server does, and every setting, is in
 [server/README.md](../server/README.md); this says only what is different.
 
-The image people run is still the Node one. This one is not published yet.
+The image people run, `nook-server`, is still the Node one. This one is published
+beside it as `ghcr.io/nookchat/nook-server-rs`, to be tried.
 
 ## Running it
 
@@ -18,8 +19,7 @@ It reads `DATABASE_URL` and the rest of the settings from the environment, as
 the Node server does. To put it in place of the Node server in a Docker setup:
 
 ```
-docker build -t nook-server-rs server-rs
-NOOK_IMAGE=nook-server-rs docker compose -f server/docker-compose.yml up -d --no-build nook
+NOOK_IMAGE=ghcr.io/nookchat/nook-server-rs:latest docker compose -f server/docker-compose.yml up -d --no-build nook
 ```
 
 Going back is the same command without `NOOK_IMAGE`: neither server changes
