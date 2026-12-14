@@ -1,0 +1,53 @@
+[package]
+name = "nook-server"
+version = "1.5.1"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+description = "The Nook server: end to end encrypted spaces in Postgres, one WebSocket per device"
+
+[[bin]]
+name = "nook-server"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+bytes = "1"
+deadpool-postgres = "0.14"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+indexmap = "2"
+k256 = { version = "0.13", default-features = false, features = ["schnorr", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+parking_lot = "0.12"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ryu-js = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+socket2 = "0.6"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "fs", "io-util", "macros", "signal"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = "0.13"
+tokio-util = { version = "0.7", features = ["io"] }
+url = "2"
+webpki-roots = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The image is built on musl, whose own allocator is slow with many threads.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+debug = "line-tables-only"
