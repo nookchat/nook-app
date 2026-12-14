@@ -13,6 +13,8 @@ use webrtc::peer_connection::{
 
 pub const OPUS_PT: u8 = 111;
 pub const H264_PT: u8 = 102;
+/// A server that has not named its relays by now is not waited for.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(4);
 
 pub fn opus_codec() -> RTCRtpCodec {
     RTCRtpCodec { mime_type: MIME_TYPE_OPUS.to_owned(), clock_rate: 48_000, channels: 2, sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(), rtcp_feedback: vec![] }
@@ -73,10 +75,13 @@ fn default_ice() -> Vec<RTCIceServer> {
 
 /// The relays a server hands out, as the web app asks for them. A server with relays answers
 /// STUN too, and then nobody else hears where calls come from.
-pub async fn fetch_ice(server: &str) -> Ice {
+/// None when the server did not answer.
+pub async fn fetch_ice(server: &str) -> Option<Ice> {
     let url = format!("{}/api/v1/ice", server.trim_end_matches('/'));
-    let Ok(bytes) = nook_core::files::fetch_bytes(&url, 64 * 1024).await else { return Ice::default() };
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return Ice::default() };
+    // A call waits for this: one without relays beats one that comes a minute late.
+    let asked = tokio::time::timeout(ANSWER, nook_core::files::fetch_bytes(&url, 64 * 1024)).await;
+    let Ok(Ok(bytes)) = asked else { return None };
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return None };
     let servers: Vec<RTCIceServer> = body
         .get("iceServers")
         .and_then(Value::as_array)
@@ -98,7 +103,7 @@ pub async fn fetch_ice(server: &str) -> Ice {
         })
         .unwrap_or_default();
     let relay_only = body.get("relayOnly").and_then(Value::as_bool).unwrap_or(false) && !servers.is_empty();
-    Ice { servers, relay_only }
+    Some(Ice { servers, relay_only })
 }
 
 pub async fn connection(handler: Arc<dyn PeerConnectionEventHandler>, ice: &Ice) -> anyhow::Result<Arc<dyn PeerConnection>> {

@@ -177,7 +177,13 @@ pub struct NookApp {
     /// Files waiting to go with the next message.
     pub outbox: Vec<crate::outbox::Pending>,
     pub outbox_seq: u64,
-    /// Messages with files on their way up.
+    /// Files being read and made ready for it.
+    pub preparing: usize,
+    /// Messages whose files are on their way up, or did not make it.
+    pub sending: Vec<crate::outbox::Sending>,
+    /// Files saved from messages, by the file's id.
+    pub downloads: std::collections::HashMap<String, crate::outbox::Download>,
+    /// Voice messages on their way up.
     pub uploading: usize,
     /// The window is in front: what it shows needs no notification.
     pub window_active: bool,
@@ -365,6 +371,16 @@ impl NookApp {
         });
         // A picture or a link card came: the rows it changes are measured again.
         let arrived = crate::media::listen();
+        // Files on their way: how far they are is drawn again, and no row changes its height.
+        let moving = crate::transfers::listen();
+        cx.spawn(async move |this, cx| {
+            while moving.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let media = cx.spawn(async move |this, cx| {
             while arrived.recv().await.is_ok() {
                 while arrived.try_recv().is_ok() {}
@@ -586,6 +602,9 @@ impl NookApp {
             emoji_group: 0,
             outbox: Vec::new(),
             outbox_seq: 0,
+            preparing: 0,
+            sending: Vec::new(),
+            downloads: Default::default(),
             uploading: 0,
             window_active: true,
             voice_was: Default::default(),
@@ -788,8 +807,18 @@ impl NookApp {
         if self.space().is_none() || paths.is_empty() {
             return;
         }
-        let room = crate::outbox::MOST_FILES.saturating_sub(self.outbox.len());
-        let paths: Vec<_> = paths.into_iter().filter(|p| p.is_file()).take(room).collect();
+        let room = crate::outbox::MOST_FILES.saturating_sub(self.outbox.len() + self.preparing);
+        let mut paths: Vec<_> = paths.into_iter().filter(|p| p.is_file()).collect();
+        if paths.len() > room {
+            paths.truncate(room);
+            self.say(format!("A message carries {} files at most.", crate::outbox::MOST_FILES), cx);
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let asked = paths.len();
+        self.preparing += asked;
+        cx.notify();
         let first = self.outbox_seq;
         self.outbox_seq += paths.len() as u64;
         let made = cx.background_executor().spawn(async move {
@@ -806,6 +835,10 @@ impl NookApp {
         cx.spawn(async move |this, cx| {
             let ready = made.await;
             let _ = this.update(cx, |this, cx| {
+                this.preparing -= asked;
+                if ready.len() < asked {
+                    this.say(if asked == 1 { "That file could not be read." } else { "Some of those files could not be read." }, cx);
+                }
                 this.outbox.extend(ready);
                 cx.notify();
             });
@@ -828,11 +861,14 @@ impl NookApp {
                     };
                     let id = self.outbox_seq;
                     self.outbox_seq += 1;
+                    self.preparing += 1;
+                    cx.notify();
                     let bytes = image.bytes.clone();
                     let made = cx.background_executor().spawn(async move { crate::outbox::prepare(id, format!("pasted.{ext}"), bytes) });
                     cx.spawn(async move |this, cx| {
                         let ready = made.await;
                         let _ = this.update(cx, |this, cx| {
+                            this.preparing -= 1;
                             if this.outbox.len() < crate::outbox::MOST_FILES {
                                 this.outbox.push(ready);
                             }
@@ -867,39 +903,74 @@ impl NookApp {
         let files = std::mem::take(&mut self.outbox);
         let reply = self.reply.take().map(|m| m.id.clone());
         self.composer.update(cx, |c, cx| c.clear(cx));
-        self.uploading += 1;
-        cx.notify();
-        let (server, room, write) = (space.server.clone(), space.room.id.clone(), space.room.write.clone());
+        let id = self.outbox_seq;
+        self.outbox_seq += 1;
+        self.sending.push(crate::outbox::Sending { id, space, channel, text, reply, files, sent: Default::default(), error: None, task: None });
+        self.send_up(id, cx);
+    }
+
+    /// Sends what is not up yet of a message's files, then the message. Also how it is tried again.
+    pub fn send_up(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(s) = self.sending.iter_mut().find(|s| s.id == id) else { return };
+        s.error = None;
+        let (server, room, write) = (s.space.server.clone(), s.space.room.id.clone(), s.space.room.write.clone());
+        let (files, sent) = (s.files.clone(), s.sent.clone());
         let work = nook_core::rt::spawn(async move {
-            let mut sent = Vec::new();
-            for f in files {
-                let bytes = Arc::try_unwrap(f.bytes).unwrap_or_else(|b| (*b).clone());
-                sent.push(nook_core::files::send_file(&server, &room, &write, &f.name, &f.mime, bytes, f.size).await?);
+            let up = sent.lock().len();
+            for f in &files[up..] {
+                let watch = crate::transfers::watch(f.key());
+                let mut att = nook_core::files::send_file_with(&server, &room, &write, &f.name, &f.mime, f.bytes.clone(), f.size, watch.told()).await?;
+                att.thumb = f.thumb.clone();
+                sent.lock().push(att);
             }
-            Ok::<_, String>(sent)
+            Ok::<_, String>(())
         });
+        s.task = Some(work.abort_handle());
+        cx.notify();
         let awake = crate::keep_awake::hold();
         cx.spawn(async move |this, cx| {
-            let done = work.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let done = match work.await {
+                // Called off: it is out of the list already.
+                Err(e) if e.is_cancelled() => return,
+                Err(e) => Err(e.to_string()),
+                Ok(done) => done,
+            };
             drop(awake);
             let _ = this.update(cx, |this, cx| {
-                this.uploading -= 1;
-                match done {
-                    Ok(files) => {
-                        if let Some(to) = channel.strip_prefix('@') {
-                            if space.write(|c| c.say_direct(to, &text, &files)).is_none() {
-                                this.say("They can't get direct messages here yet.", cx);
-                            }
-                        } else {
-                            space.write(|c| c.say(&text, &channel, reply.as_deref(), false, false, &files));
-                        }
+                let Some(at) = this.sending.iter().position(|s| s.id == id) else { return };
+                if let Err(err) = done {
+                    log::warn!("a file did not send: {err}");
+                    this.sending[at].error = Some(err);
+                    this.say("A file did not send. It waits above the message box.", cx);
+                    return;
+                }
+                let s = this.sending.remove(at);
+                let files = std::mem::take(&mut *s.sent.lock());
+                if let Some(to) = s.channel.strip_prefix('@') {
+                    if s.space.write(|c| c.say_direct(to, &s.text, &files)).is_none() {
+                        this.say("They can't get direct messages here yet.", cx);
                     }
-                    Err(err) => this.say(format!("The files did not send: {err}"), cx),
+                } else {
+                    s.space.write(|c| c.say(&s.text, &s.channel, s.reply.as_deref(), false, false, &files));
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Calls a message with files off. Its words go back in the message box when that is empty.
+    pub fn stop_sending(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(at) = self.sending.iter().position(|s| s.id == id) else { return };
+        let s = self.sending.remove(at);
+        if let Some(task) = &s.task {
+            task.abort();
+        }
+        let here = self.space().is_some_and(|space| space.room.id == s.space.room.id && self.channel_in(&space) == s.channel);
+        if here && !s.text.is_empty() && self.composer.read(cx).text().is_empty() {
+            self.composer.update(cx, |c, cx| c.set_text(s.text, cx));
+        }
+        cx.notify();
     }
 
     /// Asks for a picture, makes it small and sends it to every space as your picture (or cover).
@@ -1474,6 +1545,10 @@ impl NookApp {
             }
             self.composer.update(cx, |c, cx| c.clear(cx));
             return cx.notify();
+        }
+        if self.preparing > 0 {
+            self.say("Your files are still being made ready. Send again in a moment.", cx);
+            return;
         }
         if !self.outbox.is_empty() {
             return self.send_with_files(space, channel, text, cx);

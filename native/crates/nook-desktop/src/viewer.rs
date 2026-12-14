@@ -189,9 +189,10 @@ impl NookApp {
         let most_width = self.viewer_width;
         let gif = item.is_gif();
         let work = nook_core::rt::spawn(async move {
+            let watch = crate::transfers::watch(format!("view:{generation}"));
             match &item {
-                ViewItem::File { server, room, file } => nook_core::files::open_file(server, room, &file.id, &file.key, file.size, file.chunk).await,
-                ViewItem::Web { url } => nook_core::files::fetch_bytes(url, MOST_CLIP_BYTES).await,
+                ViewItem::File { server, room, file } => nook_core::files::open_file_with(server, room, &file.id, &file.key, file.size, file.chunk, watch.told()).await,
+                ViewItem::Web { url } => nook_core::files::fetch_bytes_with(url, MOST_CLIP_BYTES, watch.told()).await,
             }
         });
         cx.spawn(async move |this, cx| {
@@ -252,7 +253,11 @@ impl NookApp {
         let Some(item) = self.viewer.as_ref().map(|v| v.items[v.index].clone()) else { return };
         let name = item.name();
         match item {
-            ViewItem::File { server, room, file } => self.open_attachment(&server, &room, &file, true, cx),
+            // No card in sight here to say how it goes: the folder opens with it instead.
+            ViewItem::File { server, room, file } => {
+                self.say(format!("Saving {}…", file.name), cx);
+                self.download(&server, &room, &file, true, cx);
+            }
             ViewItem::Web { url } => {
                 let coming = nook_core::rt::spawn(async move { nook_core::files::fetch_bytes(&url, MOST_CLIP_BYTES).await });
                 self.save_download(name, coming, cx);
@@ -262,9 +267,39 @@ impl NookApp {
 
     pub fn render_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
-        let (item, index, count, zoom, player, error) = {
+        let (item, index, count, zoom, player, error, generation) = {
             let v = self.viewer.as_ref()?;
-            (v.items[v.index].clone(), v.index, v.items.len(), v.zoom, v.player.clone(), v.error.clone())
+            (v.items[v.index].clone(), v.index, v.items.len(), v.zoom, v.player.clone(), v.error.clone(), v.generation)
+        };
+        // While it comes, and when it did not: how far it is, or a way to try again.
+        let coming = |words: &str, key: &str| {
+            let along = crate::transfers::along(key);
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.))
+                .text_color(gpui::white().opacity(0.8))
+                .child(words.to_string())
+                .children(along.map(|a| crate::widgets::progress(a.part(), gpui::white(), gpui::white().opacity(0.2)).w(px(280.))))
+                .children(along.map(|a| div().text_size(px(13.)).child(a.words())))
+        };
+        let try_again = |why: String, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(14.))
+                .text_color(gpui::white().opacity(0.8))
+                .child(why)
+                .child(crate::widgets::button("v-again", "Try again", crate::widgets::Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| {
+                    let Some((item, index)) = this.viewer.as_ref().map(|v| (v.items[v.index].clone(), v.index)) else { return };
+                    match &item {
+                        ViewItem::File { file, .. } => crate::media::again(&crate::media::file_key(file)),
+                        ViewItem::Web { url } => crate::media::again(&crate::media::web_key(url)),
+                    }
+                    this.show_item(index, cx);
+                })))
         };
         let _ = window;
         let white = gpui::white();
@@ -339,8 +374,10 @@ impl NookApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(white.opacity(0.7))
-                    .child(error.clone().or_else(|| player.as_ref().and_then(|p| p.failed())).unwrap_or_else(|| "Opening the video…".into()))
+                    .child(match error.clone().or_else(|| player.as_ref().and_then(|p| p.failed())) {
+                        Some(why) => try_again(why, cx),
+                        None => coming("Opening the video…", &format!("view:{generation}")),
+                    })
                     .into_any_element(),
             }
         } else {
@@ -353,8 +390,14 @@ impl NookApp {
                     let natural = crate::chat::image_size(&image);
                     sized(natural, img(image))
                 }
-                Media::Failed => div().size_full().flex().items_center().justify_center().text_color(white.opacity(0.7)).child("Could not open the picture").into_any_element(),
-                Media::Loading => div().size_full().flex().items_center().justify_center().text_color(white.opacity(0.7)).child("Opening…").into_any_element(),
+                Media::Failed => div().size_full().flex().items_center().justify_center().child(try_again("Could not open the picture.".into(), cx)).into_any_element(),
+                Media::Loading => {
+                    let key = match &item {
+                        ViewItem::File { file, .. } => crate::media::file_key(file),
+                        ViewItem::Web { url } => crate::media::web_key(url),
+                    };
+                    div().size_full().flex().items_center().justify_center().child(coming("Opening the picture…", &key)).into_any_element()
+                }
             }
         };
         let stage = div()

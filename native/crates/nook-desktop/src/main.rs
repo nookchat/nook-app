@@ -52,6 +52,7 @@ mod youtube;
 mod stage;
 mod theme;
 mod tldraw;
+mod transfers;
 mod whiteboard;
 mod tour;
 mod tray;

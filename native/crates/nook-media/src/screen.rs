@@ -867,7 +867,8 @@ impl ScreensInner {
             return ice;
         }
         let server = self.space.upgrade().map(|s| s.server.clone()).unwrap_or_default();
-        let ice = link::fetch_ice(&server).await;
+        // No answer is not kept: the next one to watch asks again.
+        let Some(ice) = link::fetch_ice(&server).await else { return Ice::default() };
         *self.ice.lock() = Some(ice.clone());
         ice
     }

@@ -92,7 +92,27 @@ fn picture(key: String, work: impl std::future::Future<Output = Result<Vec<u8>, 
 /// A file in a space, opened.
 pub fn file(server: &str, room: &str, att: &Attachment) -> Media {
     let (server, room, id, key, size, chunk) = (server.to_string(), room.to_string(), att.id.clone(), att.key.clone(), att.size, att.chunk);
-    picture(format!("file:{id}"), async move { nook_core::files::open_file(&server, &room, &id, &key, size, chunk).await })
+    picture(file_key(att), async move {
+        let watch = crate::transfers::watch(format!("file:{id}"));
+        nook_core::files::open_file_with(&server, &room, &id, &key, size, chunk, watch.told()).await
+    })
+}
+
+/// What a file's picture goes by, here and in `transfers`.
+pub fn file_key(att: &Attachment) -> String {
+    format!("file:{}", att.id)
+}
+
+pub fn web_key(url: &str) -> String {
+    format!("web:{}", url.split('#').next().unwrap_or(url))
+}
+
+/// One that did not come is asked for again as it is next drawn.
+pub fn again(key: &str) {
+    let mut all = PICTURES.lock();
+    if matches!(all.get(key), Some(Media::Failed)) {
+        all.remove(key);
+    }
 }
 
 /// The first frame of a video, kept as a file of its own.
@@ -108,7 +128,11 @@ pub fn poster(server: &str, room: &str, att: &Attachment) -> Option<Media> {
 /// A picture on the web.
 pub fn web(url: &str) -> Media {
     let address = url.split('#').next().unwrap_or(url).to_string();
-    picture(format!("web:{address}"), async move { nook_core::files::fetch_bytes(&address, 25 * 1024 * 1024).await })
+    let key = web_key(url);
+    picture(key.clone(), async move {
+        let watch = crate::transfers::watch(key);
+        nook_core::files::fetch_bytes_with(&address, 25 * 1024 * 1024, watch.told()).await
+    })
 }
 
 /// The card for a link: None while it comes, then the card or nothing.
