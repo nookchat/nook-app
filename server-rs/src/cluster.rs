@@ -117,7 +117,7 @@ pub async fn lines_for(asker: &str, after: i64, limit: i64, wait: u64) -> Result
     let mut news = kept();
     let (mut lines, mut top) = read_lines(asker, after, take + 1).await?;
     if lines.is_empty() && wait > 0 && top <= after {
-        let _ = tokio::time::timeout(Duration::from_secs(wait.min(25)), news.changed()).await;
+        crate::wait_for(news.changed(), Duration::from_secs(wait.min(25))).await;
         (lines, top) = read_lines(asker, after, take + 1).await?;
     }
     let more = lines.len() as i64 > take;
@@ -372,8 +372,12 @@ pub fn start() {
     }
     println!("[nook] cluster: following {}", CONFIG.peers.join(", "));
     for peer in &CONFIG.peers {
-        tokio::spawn(follow_lines(peer));
-        tokio::spawn(follow_side(peer));
-        tokio::spawn(follow_live(peer));
+        // Not past the end of this server: the next one follows from where this one was.
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = async { tokio::join!(follow_lines(peer), follow_side(peer), follow_live(peer)) } => {}
+                _ = crate::STOPPING.cancelled() => {}
+            }
+        });
     }
 }

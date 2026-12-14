@@ -98,7 +98,7 @@ pub async fn news(after: i64, boot: &str, wait: u64, snapshot: impl FnOnce() -> 
     };
     let (mut at, mut events) = read();
     if events.is_empty() && wait > 0 {
-        let _ = tokio::time::timeout(Duration::from_secs(wait), changes.changed()).await;
+        crate::wait_for(changes.changed(), Duration::from_secs(wait)).await;
         (at, events) = read();
     }
     News { boot: &BOOT, at, reset: false, events }

@@ -58,7 +58,7 @@ async fn wait_until(done: impl Fn() -> bool) {
     let waiting = async {
         while !done() && changes.changed().await.is_ok() {}
     };
-    let _ = tokio::time::timeout(STATE_WAIT, waiting).await;
+    crate::wait_for(waiting, STATE_WAIT).await;
 }
 
 pub fn put(id: &str, blob: Option<&str>, address: &str) -> Result<Value, Fail> {

@@ -22,8 +22,9 @@ mod util;
 mod webhooks;
 
 use std::convert::Infallible;
+use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use hyper::server::conn::http1;
@@ -31,6 +32,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
 
 use config::{CONFIG, VERSION};
 use http::Fail;
@@ -64,49 +66,39 @@ fn listen_everywhere(port: u16) -> std::io::Result<TcpListener> {
     }
 }
 
-/// Requests that have not been answered yet.
-static ANSWERING: AtomicUsize = AtomicUsize::new(0);
-/// How long they get to end when the server stops.
+/// How long requests that are being answered get to end when the server stops.
 const LAST_ANSWERS: Duration = Duration::from_secs(3);
 
-struct Answering;
+/// Done when the server is told to stop. Whoever waits for news then answers with what there is.
+pub static STOPPING: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
 
-impl Answering {
-    fn new() -> Self {
-        ANSWERING.fetch_add(1, Ordering::SeqCst);
-        Answering
+/// Waits for news, at most so long, and not past the end of the server.
+pub async fn wait_for<T>(news: impl Future<Output = T>, most: Duration) {
+    tokio::select! {
+        _ = tokio::time::timeout(most, news) => {}
+        _ = STOPPING.cancelled() => {}
     }
-}
-
-impl Drop for Answering {
-    fn drop(&mut self) {
-        ANSWERING.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-async fn answers_end() {
-    while ANSWERING.load(Ordering::SeqCst) > 0 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // The last answer is written out after it is made.
-    tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
 async fn serve(stream: TcpStream, peer: SocketAddr) {
     let _ = stream.set_nodelay(true);
-    let answer = service_fn(move |req| async move {
-        let _answering = Answering::new();
-        Ok::<_, Infallible>(api::handle(req, peer.ip()).await)
-    });
-    // What goes wrong here is the other end going away.
-    let _ = http1::Builder::new()
+    let answer = service_fn(move |req| async move { Ok::<_, Infallible>(api::handle(req, peer.ip()).await) });
+    let connection = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(QUIET)
         // A caller that sends its request and hangs up, as many webhooks do, still has it done.
         .half_close(true)
         .serve_connection(TokioIo::new(stream), answer)
-        .with_upgrades()
-        .await;
+        .with_upgrades();
+    tokio::pin!(connection);
+    // What goes wrong here is the other end going away.
+    tokio::select! {
+        _ = connection.as_mut() => return,
+        _ = STOPPING.cancelled() => {}
+    }
+    // The request being answered is the last one: a caller that asks again finds the next server.
+    connection.as_mut().graceful_shutdown();
+    let _ = connection.await;
 }
 
 /// Every socket is an open file. Many systems allow 1024 until a program asks for more.
@@ -190,9 +182,10 @@ async fn start() -> Result<(), Fail> {
         }
     }
     drop(listener);
+    STOPPING.cancel();
     sockets::close_all();
-    // What is being answered and written gets a moment to end. Quiet connections would wait for ever.
-    let _ = tokio::time::timeout(LAST_ANSWERS, answers_end()).await;
+    // What is being answered and written gets a moment to end. Quiet connections close at once.
+    let _ = tokio::time::timeout(LAST_ANSWERS, async { while open.join_next().await.is_some() {} }).await;
     let _ = tokio::time::timeout(Duration::from_secs(1), store::finish()).await;
     db::close();
     Ok(())
