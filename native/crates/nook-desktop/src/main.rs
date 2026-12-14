@@ -32,6 +32,7 @@ mod mentions;
 mod commands;
 mod cues;
 mod keep_awake;
+mod linking;
 mod logfile;
 mod note_cursors;
 mod notes;

@@ -296,12 +296,41 @@ fn append(out: &mut Rich, inner: Rich) {
     out.marks.extend(inner.marks.into_iter().map(|(r, m)| (r.start + base..r.end + base, m)));
 }
 
+/// Blacks out spoilers, also ones over several lines, but not in code, where || is only itself.
+fn hide_spoilers(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut words = String::new();
+    let mut code = false;
+    for (i, raw) in text.split('\n').enumerate() {
+        let start = raw.trim_start();
+        if start.starts_with("```") || start.starts_with("~~~") {
+            if !words.is_empty() {
+                out.push(SPOILER_RE.replace_all(&words, "▮▮▮▮").into_owned());
+                words.clear();
+            }
+            code = !code;
+            out.push(format!("{}{raw}", if i > 0 { "\n" } else { "" }));
+            continue;
+        }
+        let part = if i > 0 { format!("\n{raw}") } else { raw.to_string() };
+        if code {
+            out.push(part);
+        } else {
+            words.push_str(&part);
+        }
+    }
+    out.push(SPOILER_RE.replace_all(&words, "▮▮▮▮").into_owned());
+    out.concat()
+}
+
 /// A message on one line, as it shows over a reply: marks of lines gone, spoilers blacked out.
 pub fn preview(text: &str, names: &[(String, String)], auth: Option<&Authority>) -> Rich {
     let reader = Reader { names, me: "", auth };
     let mut out = Rich::default();
     let mut code = false;
     let mut left: isize = 400;
+    // Before anything is cut: half a spoiler is not seen to be one.
+    let text = hide_spoilers(text);
     for raw in text.split('\n').take(12) {
         if left <= 0 {
             break;
@@ -324,7 +353,6 @@ pub fn preview(text: &str, names: &[(String, String)], auth: Option<&Authority>)
             out.marks.push((start..out.text.len(), Mark::Code));
         } else {
             let words = LINE_MARK_RE.replace(&cut, "");
-            let words = SPOILER_RE.replace_all(&words, "▮▮▮▮");
             let mut n = 0;
             let mut rich = reader.line(&words, &mut n);
             rich.marks.retain(|(_, m)| !matches!(m, Mark::Link(_)));
@@ -373,6 +401,16 @@ mod tests {
         assert_eq!(r.text, "a bold and it c s x");
         let kinds: Vec<_> = r.marks.iter().map(|(_, m)| m.clone()).collect();
         assert_eq!(kinds, vec![Mark::Bold, Mark::Italic, Mark::Code, Mark::Strike, Mark::Spoiler(0)]);
+    }
+
+    #[test]
+    fn previews_keep_spoilers_hidden() {
+        let shown = |text: &str| preview(text, &[], None).text;
+        assert_eq!(shown("he ||dies|| at the end"), "he ▮▮▮▮ at the end");
+        assert_eq!(shown("so ||he dies\nand she too|| yes"), "so ▮▮▮▮ yes");
+        let long = format!("||{}||", "he dies ".repeat(80));
+        assert_eq!(shown(&long), "▮▮▮▮");
+        assert!(shown("```\na || b || c\n```").contains("a || b || c"));
     }
 
     #[test]

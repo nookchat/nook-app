@@ -49,7 +49,7 @@ fn words_of(m: &Message, known: &[(String, String)]) -> String {
     }
     let mut said = crate::format::preview(&m.text, known, None).text;
     if said.is_empty() {
-        said = m.embeds.iter().find_map(|e| [&e.title, &e.description].into_iter().find(|w| !w.is_empty()).cloned()).unwrap_or_default();
+        said = m.embeds.iter().find_map(|e| [&e.title, &e.description].into_iter().find(|w| !w.is_empty())).map(|w| crate::format::preview(w, known, None).text).unwrap_or_default();
     }
     if said.chars().count() > MOST_LETTERS {
         said = said.chars().take(MOST_LETTERS).collect::<String>().trim_end().to_string() + "…";
@@ -78,7 +78,22 @@ fn files_of(m: &Message) -> String {
 /// Every channel with something said in it, the newest first. Muted ones stay out of it.
 fn talks() -> Vec<Talk> {
     let mut out = Vec::new();
-    for space in registry::all() {
+    // Only the newest few are made ready to show: this runs each time Home is drawn.
+    let spaces = registry::all();
+    let mut when: Vec<f64> = Vec::new();
+    for space in &spaces {
+        let chat = space.chat.lock();
+        for channel in chat.log.channel_list(false) {
+            if let Some(m) = chat.log.messages_in(&channel.name).iter().rev().find(|m| !m.retracted) {
+                if !crate::notify::channel_muted(&space.room.id, &channel.name) {
+                    when.push(m.at);
+                }
+            }
+        }
+    }
+    when.sort_by(|a, b| b.total_cmp(a));
+    let oldest = when.get(MOST_CHANNELS - 1).copied().unwrap_or(f64::MIN);
+    for space in spaces {
         let room = space.room.id.clone();
         let marks = space.note().and_then(|n| n.read).unwrap_or_default();
         let title = space.note().map(|n| n.title).unwrap_or_default();
@@ -95,7 +110,7 @@ fn talks() -> Vec<Talk> {
             }
             let messages = chat.log.messages_in(&channel.name);
             let newest: Vec<Arc<Message>> = messages.iter().rev().filter(|m| !m.retracted).take(MOST_MESSAGES).cloned().collect();
-            let Some(last) = newest.first().map(|m| m.at) else { continue };
+            let Some(last) = newest.first().map(|m| m.at).filter(|at| *at >= oldest) else { continue };
             let mark = marks.get(&channel.name).copied().unwrap_or(0);
             let lines = newest
                 .into_iter()

@@ -20,7 +20,7 @@ function seen(): string | null {
   }
 }
 
-function markSeen(): void {
+export function markSeen(): void {
   try {
     if (CHANGELOG[0]) localStorage.setItem(SEEN_KEY, CHANGELOG[0].id)
   } catch {

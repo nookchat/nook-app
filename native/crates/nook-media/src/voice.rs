@@ -34,8 +34,6 @@ use crate::link::{self, Ice};
 const MAX_CALLS: usize = 48;
 const RETRY_MS: u64 = 5000;
 const STALE_CALL: Duration = Duration::from_secs(8);
-/// The relays a server names are asked for again when they are this old: their passwords run out.
-const ICE_FRESH: Duration = Duration::from_secs(30 * 60);
 /// Addresses wait this long for the call they are for, from no more people than this.
 const EARLY_FOR: Duration = Duration::from_secs(20);
 const MOST_EARLY: usize = 64;
@@ -517,10 +515,15 @@ impl Voice {
     }
 
     async fn ice(&self) -> Ice {
-        if let Some((ice, _)) = self.state.lock().ice.clone() {
+        let held = self.state.lock().ice.clone();
+        if let Some((ice, _)) = held.as_ref().filter(|(_, since)| since.elapsed() < link::ICE_FRESH) {
+            return ice.clone();
+        }
+        if let Some(ice) = self.refresh_ice().await {
             return ice;
         }
-        self.refresh_ice().await.unwrap_or_default()
+        // Old ones may still do, and are better than none.
+        held.map(|(ice, _)| ice).unwrap_or_else(|| link::without_answer(&self.space().map(|s| s.server.clone()).unwrap_or_default()))
     }
 
     /// No answer is not kept, so the next call asks again.
@@ -533,7 +536,7 @@ impl Voice {
 
     /// Asked for ahead of the first call, and again before it is old, so no call waits for it.
     fn keep_ice(&self) {
-        if self.state.lock().ice.as_ref().is_some_and(|(_, since)| since.elapsed() < ICE_FRESH) {
+        if self.state.lock().ice.as_ref().is_some_and(|(_, since)| since.elapsed() < link::ICE_FRESH) {
             return;
         }
         let Some(me) = self.me.upgrade() else { return };

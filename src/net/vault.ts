@@ -1,7 +1,7 @@
 import { serverTag, serverUrl } from '../backend'
 import { fromBase64, toBase64, toHex } from '../bytes'
 import { CROCKFORD_BASE32 } from '../room'
-import { adoptBundle, bundleOfThisDevice, receiveServer, type Bundle } from './link'
+import { bundleOfThisDevice, receiveServer, type Bundle } from './link'
 
 /**
  * A vault is this account, sealed on a server under a key that only a passkey or a recovery key
@@ -115,14 +115,18 @@ export async function openVault(id: string, keys: VaultKeys, server: string): Pr
   return open(blob ?? '', keys.key)
 }
 
-/** Takes a vault off its server and forgets it here. A server that is gone leaves nothing to remove. */
+/**
+ * Takes a vault off its server, then forgets it here. With no answer it stays on the list: it still
+ * opens the account, and forgotten it could never be taken back.
+ */
 export async function dropVault(record: VaultRecord): Promise<void> {
   const res = await fetch(address(record.server, record.id), {
     method: 'DELETE',
     mode: 'cors',
     headers: { 'x-nook-write': record.token },
   }).catch(() => null)
-  if (res && !res.ok && res.status !== 404 && res.status !== 403) throw new Error(`${serverTag(record.server)} said no (${res.status}).`)
+  if (!res) throw new Error(`${serverTag(record.server)} could not be reached. It still works: try again later.`)
+  if (!res.ok && res.status !== 404 && res.status !== 403) throw new Error(`${serverTag(record.server)} said no (${res.status}).`)
   saveRecords(records().filter((each) => each.id !== record.id))
 }
 
@@ -190,5 +194,3 @@ export async function signInWithRecoveryKey(raw: string, server = ''): Promise<B
   const { id, keys } = await recoveryParts(read.key)
   return openVault(id, keys, read.server)
 }
-
-export { adoptBundle }

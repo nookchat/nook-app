@@ -10,12 +10,11 @@ import {
   backupFile,
   linkInAddress,
   offerLink,
+  openBackup,
   openOffer,
   readBackup,
   readOffer,
-  restoreBackup,
   sayLinked,
-  takeOffer,
   watchLink,
   type Bundle,
   type LinkState,
@@ -23,8 +22,13 @@ import {
 } from '../net/link'
 import { shareBase } from '../room'
 import { saveFile } from '../net/files'
-import { loadIdentity, nameChosen } from '../store/identity'
+import { loadIdentity, nameChosen, secretForLinking } from '../store/identity'
+import { leaveAccount } from './log-out'
+import { markSeen } from './whats-new'
 import { knownServers, newSpaceServer } from '../store/server-spaces'
+
+/** The new device takes the account within a second or two of it being left. */
+const SLOW_MS = 15_000
 
 export function dialog(title: string, body: HTMLElement[], onClose?: () => void): () => void {
   const previous = document.activeElement as HTMLElement | null
@@ -70,7 +74,21 @@ export function dialog(title: string, body: HTMLElement[], onClose?: () => void)
   return close
 }
 
-export function restart(): void {
+/**
+ * Makes this device the account in a bundle, then starts again. A device that is somebody else
+ * leaves that account first: their picture, settings and recovery key are not the next one's.
+ */
+export async function become(bundle: Bundle): Promise<string> {
+  if (!/^[0-9a-f]{64}$/.test(bundle.k)) throw new Error('That holds no account this app can use.')
+  if (nameChosen() && bundle.k !== secretForLinking()) await leaveAccount()
+  const name = adoptBundle(bundle)
+  // Nobody was "last here" on a device that has only just become them.
+  markSeen()
+  restart()
+  return name
+}
+
+function restart(): void {
   window.setTimeout(() => window.location.replace(`${window.location.origin}${window.location.pathname}`), 900)
 }
 
@@ -84,8 +102,8 @@ export function readout(label: string, value: string, extra: string): HTMLElemen
   ])
 }
 
-/** What the code's dialog shows once the other device has it: waiting for it, linked, or kept as it was. */
-function linkNews(state: LinkState, again: () => void, close: () => void): HTMLElement | null {
+/** What the code's dialog shows once the other device has it, or the code ran out. `opened`: the other device had it already. */
+function linkNews(state: LinkState, opened: boolean, again: () => void, close: () => void): HTMLElement | null {
   if (state === 'opened') {
     return h('div', { class: 'link-news', role: 'status' }, [
       h('span', { class: 'link-news-ghost' }, [ghost({ mood: 'typing', size: 64 })]),
@@ -106,7 +124,7 @@ function linkNews(state: LinkState, again: () => void, close: () => void): HTMLE
       done,
     ])
   }
-  if (state === 'declined') {
+  if (state === 'declined' || state === 'gone') {
     const make = h('button', { class: 'primary big welcome-go', text: 'Make a new code' })
     make.addEventListener('click', () => {
       close()
@@ -114,8 +132,16 @@ function linkNews(state: LinkState, again: () => void, close: () => void): HTMLE
     })
     return h('div', { class: 'link-news', role: 'status' }, [
       h('span', { class: 'link-news-ghost' }, [ghost({ mood: 'still', size: 64 })]),
-      h('h2', { class: 'link-news-title', text: 'Not linked' }),
-      h('p', { class: 'small faint', text: 'The other device kept its own account. The code is used up.' }),
+      h('h2', { class: 'link-news-title', text: state === 'declined' ? 'Not linked' : opened ? 'No word from the other device' : 'The code ran out' }),
+      h('p', {
+        class: 'small faint',
+        text:
+          state === 'declined'
+            ? 'The other device kept its own account. The code is used up.'
+            : opened
+              ? 'It took the code, but never said how it went. If your spaces are there, you are done. If not, make a new code.'
+              : 'A code works for ten minutes. Nobody used this one.',
+      }),
       make,
     ])
   }
@@ -170,7 +196,6 @@ function typedCodeBox(sent: (offer: Offer) => void): HTMLElement {
     })
   }
   return h('div', { class: 'stack tight' }, [
-    h('div', { class: 'link-or tiny faint', text: 'or, if the new device shows a code, type it here' }),
     h('label', { class: 'welcome-field' }, [h('span', { class: 'eyebrow', text: 'Code on the new device' }), code]),
     serverField,
     other,
@@ -184,8 +209,10 @@ export function showLinkCode(): void {
   let timer = 0
   let open = true
   let stopWatching = (): void => undefined
+  let slow = 0
   const close = dialog('Link a device', [body, left], () => {
     open = false
+    window.clearTimeout(slow)
     stopWatching()
     window.clearInterval(timer)
   })
@@ -193,10 +220,13 @@ export function showLinkCode(): void {
   /** The other device says how it went, and this one shows it. Closed before then, a toast says. */
   const watch = (offer: Offer): void => {
     stopWatching()
+    let opened = false
     stopWatching = watchLink(offer, (state) => {
       if (!open) return
-      const news = linkNews(state, showLinkCode, close)
+      const news = linkNews(state, opened, showLinkCode, close)
       if (!news) return
+      opened ||= state === 'opened'
+      window.clearTimeout(slow)
       // The code is used: no time is left to count.
       window.clearInterval(timer)
       body.replaceChildren(news)
@@ -208,7 +238,12 @@ export function showLinkCode(): void {
     const tick = (): void => {
       const seconds = Math.max(0, Math.round((offer.until - Date.now()) / 1000))
       left.textContent = `It works once, for ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} more.`
-      if (seconds <= 0) close()
+      if (seconds > 0) return
+      window.clearInterval(timer)
+      stopWatching()
+      left.textContent = ''
+      const news = linkNews('gone', false, showLinkCode, close)
+      if (news) body.replaceChildren(news)
     }
     tick()
     timer = window.setInterval(tick, 1000)
@@ -237,28 +272,67 @@ export function showLinkCode(): void {
       const code = readout('Code', offer.code, 'link-code')
       code.lastElementChild?.setAttribute('data-link', offer.link)
       code.lastElementChild?.setAttribute('data-server', offer.server)
+      const other = h('button', { class: 'ghost small', text: 'The new device shows a code instead' })
       body.replaceChildren(
         h('p', { class: 'link-lead', text: 'Point the camera of the new device at this code.' }),
         frame,
         h('div', { class: 'row wrap center' }, actions),
         h('div', { class: 'link-or tiny faint', text: `or open ${here()} on it, choose “I have an account”, and type these` }),
         h('div', { class: 'link-pair' }, [code, readout('Server', serverTag(offer.server), 'link-server')]),
-        typedCodeBox((sentOffer) => {
-          watch(sentOffer)
-          count(sentOffer)
-          body.replaceChildren(
-            h('div', { class: 'link-news', role: 'status' }, [
-              h('span', { class: 'link-news-ghost' }, [ghost({ mood: 'typing', size: 64 })]),
-              h('h2', { class: 'link-news-title', text: 'Sent to the new device' }),
-              h('p', { class: 'small faint', text: 'It asks for the account in a moment. Nothing more to do here.' }),
-            ]),
-          )
-        }),
+        other,
         h('div', { class: 'link-warn tiny' }, [
           icon('shield', 14),
           h('span', { text: 'Only use this on your own device. Whoever uses it becomes you.' }),
         ]),
       )
+      const show = [...body.children]
+      const back = h('button', { class: 'ghost small', text: 'Show a code here instead' })
+      back.addEventListener('click', () => {
+        left.classList.remove('hidden')
+        body.replaceChildren(...show)
+      })
+      const type = [
+        h('p', { class: 'link-lead', text: 'On the new device, choose “I have an account”, then have it show a code. Type that code here.' }),
+        typedCodeBox((sentOffer) => {
+          watch(sentOffer)
+          count(sentOffer)
+          left.classList.remove('hidden')
+          body.replaceChildren(
+            h('div', { class: 'link-news', role: 'status' }, [
+              h('span', { class: 'link-news-ghost' }, [ghost({ mood: 'typing', size: 64 })]),
+              h('h2', { class: 'link-news-title', text: 'Sent to the new device' }),
+              h('p', { class: 'small faint', text: 'It asks for the account in a moment.' }),
+            ]),
+          )
+          // It looks every moment, so this long with no word means it looks somewhere else.
+          slow = window.setTimeout(() => {
+            const again = h('button', { class: 'primary', text: 'Type the code again' })
+            again.addEventListener('click', () => {
+              close()
+              showLinkCode()
+            })
+            const places = sentOffer.servers.map(serverTag).join(', ')
+            body.replaceChildren(
+              h('div', { class: 'link-news', role: 'status' }, [
+                h('span', { class: 'link-news-ghost' }, [ghost({ mood: 'typing', size: 64 })]),
+                h('h2', { class: 'link-news-title', text: 'The new device has not picked it up' }),
+                h('p', { class: 'small faint', text: `Check that it still shows ${sentOffer.code}, and that the server under the code is ${places}.` }),
+                again,
+              ]),
+            )
+          }, SLOW_MS)
+        }),
+        back,
+        h('div', { class: 'link-warn tiny' }, [
+          icon('shield', 14),
+          h('span', { text: 'Only type a code from a device you are holding. It becomes you.' }),
+        ]),
+      ]
+      other.addEventListener('click', () => {
+        left.classList.add('hidden')
+        body.replaceChildren(...type)
+        body.querySelector('input')?.focus()
+      })
       count(offer)
     },
     (err: unknown) => {
@@ -334,8 +408,11 @@ interface Taker {
   stop(): void
 }
 
-export async function mayReplace(who: string): Promise<boolean> {
-  return !nameChosen() || confirmDanger('Replace this account?', `This device stops being ${loadIdentity().name} and becomes ${who}.`, 'Go on')
+/** Asks before this device stops being somebody. Nobody is asked to become who they are. */
+export async function mayReplace(bundle: Bundle): Promise<boolean> {
+  if (!nameChosen() || bundle.k === secretForLinking()) return true
+  const about = `This device stops being ${loadIdentity().name} and becomes ${bundle.n || 'the other account'}. Save a backup first if ${loadIdentity().name} is not on another device.`
+  return confirmDanger('Replace this account?', about, 'Go on')
 }
 
 export function backupTaker(): Taker & { take(file: File): void } {
@@ -359,11 +436,12 @@ export function backupTaker(): Taker & { take(file: File): void } {
   let text = ''
   const restore = async (): Promise<void> => {
     const seen = readBackup(text)
-    if (!seen || !(await mayReplace(seen.name || 'the person in the backup'))) return
+    if (!seen) return
     go.disabled = true
     try {
-      await restoreBackup(text, password.value)
-      restart()
+      const bundle = await openBackup(text, password.value)
+      if (await mayReplace(bundle)) await become(bundle)
+      else go.disabled = false
     } catch (err) {
       toast(err instanceof Error ? err.message : 'That backup would not open.', 'bad', 7000)
       go.disabled = false
@@ -416,6 +494,9 @@ export function backupTaker(): Taker & { take(file: File): void } {
 interface Reader {
   detect(source: HTMLVideoElement): Promise<{ rawValue: string }[]>
 }
+
+/** Whether this browser can read a QR code from its camera. */
+export const scans = (): boolean => 'BarcodeDetector' in window
 
 export function linkTaker(done?: () => void): Taker {
   const code = h('input', { type: 'text', ariaLabel: 'The link or code', placeholder: 'XXXX-XXXX-XXXX' })
@@ -473,15 +554,21 @@ export function linkTaker(done?: () => void): Taker {
       toast(server.value.trim() ? 'That is not a code. A code is three groups of four.' : 'Type the server too. It is under the code.', 'warn')
       return
     }
-    if (!(await mayReplace('you on the other device'))) return
     busy = true
     go.disabled = true
     go.textContent = 'Linking…'
     try {
-      await takeOffer(offer)
+      const bundle = await openOffer(offer)
+      const yes = await mayReplace(bundle)
+      await sayLinked(offer, yes)
+      if (yes) await become(bundle)
       stop()
       done?.()
-      restart()
+      // The code is used up either way.
+      code.value = ''
+      busy = false
+      shapeCode()
+      go.textContent = 'Link this device'
     } catch (err) {
       toast(err instanceof Error ? err.message : 'That did not work.', 'bad', 7000)
       // The code may wait on another server: ask for it now.
@@ -597,9 +684,8 @@ export async function linkFromAddress(mount: HTMLElement): Promise<boolean> {
     // The device that showed the code says Linked, or that this one kept its own account.
     await sayLinked(offer, yes)
     if (!yes) return false
-    const name = adoptBundle(bundle)
+    const name = await become(bundle)
     words.textContent = name ? `Linked. Welcome back, ${name}.` : 'Linked.'
-    restart()
     return true
   } catch (err) {
     clean()

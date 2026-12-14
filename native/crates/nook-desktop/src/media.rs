@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{Image, ImageFormat};
 use nook_core::clean::Attachment;
@@ -14,10 +15,23 @@ use parking_lot::Mutex;
 pub enum Media {
     Loading,
     Ready(Arc<Image>),
+    /// It did not arrive: asking again may help.
     Failed,
+    /// It arrived, and is of a kind that cannot be drawn here (AVIF, HEIC).
+    Unreadable,
 }
 
-static PICTURES: Lazy<Mutex<HashMap<String, Media>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+struct Held {
+    media: Media,
+    /// When a row last asked for it.
+    used: Instant,
+}
+
+/// A picture nobody has drawn for this long is let go of. It is on the disk, or comes again.
+const KEEP_UNUSED: Duration = Duration::from_secs(180);
+const SWEEP_EVERY: Duration = Duration::from_secs(20);
+
+static PICTURES: Lazy<Mutex<HashMap<String, Held>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 /// The blurred picture for each one hidden, by the picture's own id. None while it is made, or
 /// when it could not be: then nothing of the picture is drawn.
 static VEILS: Lazy<Mutex<HashMap<u64, Option<Arc<Image>>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -62,7 +76,7 @@ pub fn format_of(bytes: &[u8]) -> Option<ImageFormat> {
 fn to_image(bytes: Vec<u8>) -> Media {
     match format_of(&bytes) {
         Some(format) => Media::Ready(Arc::new(Image::from_bytes(format, bytes))),
-        None => Media::Failed,
+        None => Media::Unreadable,
     }
 }
 
@@ -70,10 +84,11 @@ fn to_image(bytes: Vec<u8>) -> Media {
 fn picture(key: String, work: impl std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'static) -> Media {
     {
         let mut all = PICTURES.lock();
-        if let Some(found) = all.get(&key) {
-            return found.clone();
+        if let Some(found) = all.get_mut(&key) {
+            found.used = Instant::now();
+            return found.media.clone();
         }
-        all.insert(key.clone(), Media::Loading);
+        all.insert(key.clone(), Held { media: Media::Loading, used: Instant::now() });
     }
     nook_core::rt::spawn(async move {
         let got = match work.await {
@@ -83,7 +98,7 @@ fn picture(key: String, work: impl std::future::Future<Output = Result<Vec<u8>, 
                 Media::Failed
             }
         };
-        PICTURES.lock().insert(key, got);
+        PICTURES.lock().insert(key, Held { media: got, used: Instant::now() });
         wake();
     });
     Media::Loading
@@ -110,8 +125,40 @@ pub fn web_key(url: &str) -> String {
 /// One that did not come is asked for again as it is next drawn.
 pub fn again(key: &str) {
     let mut all = PICTURES.lock();
-    if matches!(all.get(key), Some(Media::Failed)) {
+    if matches!(all.get(key).map(|h| &h.media), Some(Media::Failed)) {
         all.remove(key);
+    }
+}
+
+/// Lets go of pictures that have not been drawn for a while: each is held opened, in memory and on
+/// the graphics card, and a long evening of scrolling would keep every one.
+pub fn sweep(window: &mut gpui::Window, cx: &mut gpui::App) {
+    static LAST: Lazy<Mutex<Instant>> = Lazy::new(|| Mutex::new(Instant::now()));
+    let before = {
+        let mut last = LAST.lock();
+        if last.elapsed() < SWEEP_EVERY {
+            return;
+        }
+        std::mem::replace(&mut *last, Instant::now())
+    };
+    let mut gone = Vec::new();
+    PICTURES.lock().retain(|_, held| {
+        let Media::Ready(image) = &held.media else { return true };
+        // A window nobody touched draws nothing: what it shows was drawn after the last time here.
+        let keep = held.used.elapsed() < KEEP_UNUSED || held.used >= before;
+        if !keep {
+            gone.push(image.clone());
+        }
+        keep
+    });
+    for image in gone {
+        let veil = VEILS.lock().remove(&image.id()).flatten();
+        for image in std::iter::once(image).chain(veil) {
+            if let Some(drawn) = image.clone().get_render_image(window, cx) {
+                let _ = window.drop_image(drawn);
+            }
+            image.remove_asset(cx);
+        }
     }
 }
 

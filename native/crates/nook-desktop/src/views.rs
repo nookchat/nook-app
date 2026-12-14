@@ -22,12 +22,16 @@ impl NookApp {
         if let (Some(at), false) = (self.tour_at, self.has_account) {
             return self.render_tour(at, cx);
         }
+        if self.has_account {
+            let t = theme(cx);
+            let card = self.render_sign_in(window, cx);
+            return div().id("sign-in").size_full().flex().flex_col().items_center().p(px(24.)).overflow_y_scroll().bg(t.surface_0).child(card).into_any_element();
+        }
         let t = theme(cx);
         let needs_server = nook_core::book::known_servers().is_empty();
         let typed = self.welcome_name.read(cx).text().trim().to_string();
         let name_focused = self.welcome_name.read(cx).focus_handle_ref().is_focused(window);
         let server_focused = self.welcome_server.read(cx).focus_handle_ref().is_focused(window);
-        let link_focused = self.link_input.read(cx).focus_handle_ref().is_focused(window);
         let mut card = div()
             .w(px(460.))
             .flex()
@@ -60,51 +64,6 @@ impl NookApp {
                     crate::widgets::input::focus(&this.link_input, window, cx);
                     cx.notify();
                 })));
-        } else {
-            card = card
-                .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(28.)).line_height(px(34.)).child("Bring your account"))
-                .child(div().text_color(t.text_secondary).text_size(px(14.)).child("You stay the same person, in the same spaces, with the same name."));
-            if let Some(found) = &self.found {
-                card = card
-                    .child(label("On this computer", cx))
-                    .child(div().text_size(px(13.)).text_color(t.text_muted).child("The old Nook app is signed in here."))
-                    .child(button("bring-over", format!("Continue as {}", found.name), Kind::Accent, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.bring_over(window, cx))))
-                    .child(div().h(px(1.)).bg(t.border));
-            }
-            card = card
-                .child(label("From another device", cx))
-                .child(div().text_size(px(13.)).text_color(t.text_muted).child("On a device where you're signed in, open Settings, then Link a device, and paste its link here."))
-                .child(field_frame(link_focused, cx).child(self.link_input.clone()))
-                .child(button("take-link", "Link", Kind::Primary, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.take_link(window, cx))));
-            match self.waiting.clone() {
-                Some(w) => {
-                    card = card.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(8.))
-                            .p(px(16.))
-                            .rounded(px(14.))
-                            .bg(t.surface_2)
-                            .child(div().text_size(px(13.)).text_color(t.text_secondary).child("Or type this code on the other device:"))
-                            .child(div().font_family(theme::MONO).font_weight(FontWeight::BOLD).text_size(px(28.)).line_height(px(36.)).text_color(t.accent_text).child(w.code.clone()))
-                            .child(div().text_size(px(12.)).text_color(t.text_muted).child(format!("Server: {}  ·  waiting…", nook_core::server::server_tag(&w.server))))
-                            .child(button("stop-wait", "Stop", Kind::Ghost, cx).on_click(cx.listener(|this, _, _, cx| this.stop_waiting(cx)))),
-                    );
-                }
-                None => {
-                    card = card.child(button("show-code", "Show a code to type on the other device", Kind::Secondary, cx).w_full().on_click(cx.listener(|this, _, window, cx| this.show_code(window, cx))));
-                }
-            }
-            card = card
-                .children(self.error.clone().map(|e| div().text_size(px(14.)).text_color(t.danger).child(e)))
-                .child(button("welcome-back", "Back", Kind::Ghost, cx).w_full().on_click(cx.listener(|this, _, window, cx| {
-                    this.stop_waiting(cx);
-                    this.has_account = false;
-                    this.error = None;
-                    crate::widgets::input::focus(&this.welcome_name, window, cx);
-                })));
         }
         div().id("welcome").size_full().flex().items_center().justify_center().overflow_y_scroll().bg(t.surface_0).child(card).into_any_element()
     }
@@ -124,7 +83,7 @@ impl NookApp {
             if current == Some(space.room.id.as_str()) {
                 continue;
             }
-            let (count, mentions, direct) = space.unread(|_| false);
+            let (count, mentions, direct) = space.unread(|channel| crate::notify::channel_muted(&space.room.id, channel));
             unread += count;
             loud += mentions + direct;
         }
@@ -1259,6 +1218,14 @@ impl NookApp {
             Dialog::NewBoard => ("New whiteboard".into(), "What should the whiteboard be called?".into(), Some("Make it")),
             Dialog::RenameBoard => ("Rename the whiteboard".into(), String::new(), Some("Save")),
             Dialog::DeleteBoard => ("Delete this whiteboard?".into(), "It goes for everybody in this space, with all that is drawn on it.".into(), Some("Delete")),
+            Dialog::LinkDevice => ("Link a device".into(), String::new(), None),
+            Dialog::RecoveryKey => ("Your recovery key".into(), "Put this in your password manager. It is the one way back in if you lose every device.".into(), None),
+            Dialog::SaveBackup => (
+                "Save a backup".into(),
+                "This puts your account in one small file. If you ever lose this computer, open Nook, choose “I have an account”, then “Use a backup file”. Anybody with the file can be you, so keep it private.".into(),
+                Some(if self.linking.busy { "Saving…" } else { "Save the file" }),
+            ),
+            Dialog::LogOut { about } => ("Log out of Nook?".into(), about.clone(), Some("Log out")),
             Dialog::BoardWords => ("Write on the board".into(), String::new(), Some("Put it on")),
         };
         let mut card = div()
@@ -1440,10 +1407,24 @@ impl NookApp {
                     }
                 }
             }
-            Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard | Dialog::DeleteAccount => {}
+            Dialog::LinkDevice => {
+                let page = self.render_link_device(a_focused, cx);
+                card = card.max_h(window.viewport_size().height - px(48.)).overflow_y_scroll().child(page);
+            }
+            Dialog::RecoveryKey => {
+                let page = self.render_recovery_key(cx);
+                card = card.child(page);
+            }
+            Dialog::SaveBackup => {
+                card = card
+                    .child(label("Password (you can skip this)", cx))
+                    .child(field_frame(a_focused, cx).child(self.field_a.clone()))
+                    .child(div().text_size(px(13.)).text_color(t.text_muted).child("You need it to open the backup. Nobody can get it back if you forget it."));
+            }
+            Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard | Dialog::DeleteAccount | Dialog::LogOut { .. } => {}
         }
         card = card.children(self.error.clone().map(|e| div().text_size(px(14.)).text_color(t.danger).child(e)));
-        let danger = matches!(dialog, Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard | Dialog::DeleteAccount);
+        let danger = matches!(dialog, Dialog::LeaveSpace | Dialog::DeleteNote | Dialog::DeleteBoard | Dialog::DeleteAccount | Dialog::LogOut { .. });
         card = card.child(
             div()
                 .flex()

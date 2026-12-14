@@ -10,6 +10,9 @@ import { knownClusters, learn } from './cluster'
 const LINK_ROUNDS = 200_000
 const BACKUP_ROUNDS = 600_000
 const LINK_TTL_MS = 10 * 60 * 1000
+/** The most servers one account is left on, and how long each has to take it. */
+const MOST_PLACES = 8
+const LEAVE_WAIT_MS = 10_000
 const SALT = 'nook device link v1'
 const enc = new TextEncoder()
 
@@ -50,7 +53,10 @@ export interface Offer {
   /** As it is typed: three groups of four. */
   code: string
   server: string
+  /** Every server it waits on: more than one when the new device made the code, as that one may look on any of them. */
+  servers: string[]
   link: string
+  /** By this device's own clock, which may be wrong: the server's word for it is not used. */
   until: number
   /** Where the link waits on the server. */
   id: string
@@ -69,7 +75,8 @@ export function bundleOfThisDevice(): Bundle {
   }
 }
 
-function adopt(bundle: Bundle): string {
+/** Makes this device the account a link, a vault or a backup held. A device that is somebody already leaves that first: see become in ui/link-device. */
+export function adoptBundle(bundle: Bundle): string {
   if (!takeIdentity(bundle.k)) throw new Error('This browser will not keep a key.')
   if (bundle.n) saveDisplayName(bundle.n)
   // An old link or backup may still carry the picture.
@@ -88,7 +95,8 @@ function adopt(bundle: Bundle): string {
 /**
  * Leaves this account for another device to take. Without `asked` the code is new, and the other
  * device is given it. With `asked`, the other device made the code and shows it: this one seals
- * the account under that code and leaves it where that device is waiting.
+ * the account under that code and leaves it where that device is waiting. People miss which server
+ * the other device shows, so it is left on every server this one knows: only the code opens it.
  */
 export async function offerLink(asked?: { code: string; server: string }): Promise<Offer> {
   const server = asked?.server || newSpaceServer() || knownServers()[0] || ''
@@ -100,20 +108,33 @@ export async function offerLink(asked?: { code: string; server: string }): Promi
   const box = new Uint8Array(
     await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv as BufferSource }, key, enc.encode(JSON.stringify(bundle)) as BufferSource),
   )
-  const res = await fetch(`${server}/api/v1/links/${id}`, {
-    method: 'PUT',
-    mode: 'cors',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ blob: `${toBase64(iv)}.${toBase64(box)}` }),
-  })
-  if (res.status === 409) throw new Error('That code is already in use. Ask the other device for a new one.')
-  if (!res.ok) throw new Error('Your server would not keep the link. Try again in a moment.')
-  const { until } = (await res.json()) as { until?: number }
+  const body = JSON.stringify({ blob: `${toBase64(iv)}.${toBase64(box)}` })
+  const until = Date.now() + LINK_TTL_MS
+  const places = asked ? [...new Set([server, ...knownServers()])].slice(0, MOST_PLACES) : [server]
+  const said = await Promise.all(
+    places.map((place) =>
+      fetch(`${place}/api/v1/links/${id}`, {
+        method: 'PUT',
+        mode: 'cors',
+        headers: { 'content-type': 'application/json' },
+        body,
+        signal: AbortSignal.timeout(LEAVE_WAIT_MS),
+      }).then((res) => res.status, () => 0),
+    ),
+  )
+  const servers = places.filter((_, i) => said[i] >= 200 && said[i] < 300)
+  if (servers.length === 0) {
+    if (said.includes(409)) throw new Error('That code is already in use. Ask the other device for a new one.')
+    if (said.includes(429)) throw new Error('You made a lot of codes just now. Wait ten minutes, then try again.')
+    if (said.every((status) => status === 0)) throw new Error(`${serverTag(server)} could not be reached. Check your connection.`)
+    throw new Error('Your server would not keep the link. Try again in a moment.')
+  }
   return {
     code: formatSecret(code),
     server,
+    servers,
     link: `${shareBase()}#link=${code}@${serverTag(server)}`,
-    until: until ?? Date.now() + LINK_TTL_MS,
+    until,
     id,
   }
 }
@@ -132,14 +153,33 @@ const STATE_RETRY_MS = 3000
  */
 export function watchLink(offer: Offer, onState: (state: LinkState) => void): () => void {
   const stop = new AbortController()
-  let state: LinkState = 'waiting'
-  const ask = async (): Promise<void> => {
-    while (!stop.signal.aborted && Date.now() < offer.until + 5000) {
+  /** Where the other device took it. From then on only that server's word counts. */
+  let taken = ''
+  let left = offer.servers.length
+  const ask = async (server: string): Promise<void> => {
+    let state: LinkState = 'waiting'
+    const tell = (told: LinkState): void => {
+      if (stop.signal.aborted || (taken && taken !== server)) return
+      // It ran out here, but may still be taken somewhere else.
+      if (told === 'gone' && !taken && --left > 0) return
+      if (told !== 'gone' && !taken) {
+        taken = server
+        for (const other of offer.servers) if (other !== server) void voidLink(other, offer.id)
+      }
+      onState(told)
+    }
+    while (!stop.signal.aborted && (!taken || taken === server)) {
+      if (Date.now() > offer.until + 5000) return tell('gone')
       let res: Response
       try {
-        res = await fetch(`${offer.server}/api/v1/links/${offer.id}/state?from=${state}`, { mode: 'cors', signal: stop.signal })
+        res = await fetch(`${server}/api/v1/links/${offer.id}/state?from=${state}`, { mode: 'cors', signal: stop.signal })
       } catch {
         if (stop.signal.aborted) return
+        await new Promise((done) => window.setTimeout(done, STATE_RETRY_MS))
+        continue
+      }
+      // A server that starts again, or is busy, is back in a moment.
+      if (res.status >= 500 || res.status === 429) {
         await new Promise((done) => window.setTimeout(done, STATE_RETRY_MS))
         continue
       }
@@ -148,13 +188,18 @@ export function watchLink(offer: Offer, onState: (state: LinkState) => void): ()
       if (!told || !LINK_STATES.has(told)) return
       if (told !== state) {
         state = told
-        onState(state)
+        tell(state)
       }
       if (state === 'linked' || state === 'declined' || state === 'gone') return
     }
   }
-  void ask()
+  for (const server of offer.servers) void ask(server)
   return () => stop.abort()
+}
+
+/** A link is read once, so reading one nobody needs any more ends it. */
+async function voidLink(server: string, id: string): Promise<void> {
+  await fetch(`${server}/api/v1/links/${id}`, { mode: 'cors' }).catch(() => undefined)
 }
 
 /** The device that took a link tells the one that made it whether it became the account. */
@@ -187,12 +232,6 @@ export function readOffer(raw: string, server = ''): { code: string; server: str
 export function linkInAddress(): { code: string; server: string } | null {
   const hash = window.location.hash.slice(1)
   return hash.startsWith('link=') ? readOffer(hash) : null
-}
-
-export async function takeOffer(offer: { code: string; server: string }): Promise<string> {
-  const name = adopt(await openOffer(offer))
-  await sayLinked(offer, true)
-  return name
 }
 
 /** What a link carries, fetched and opened, so it can be shown before this device takes it. */
@@ -233,9 +272,9 @@ export interface Waiting {
   bare: string
 }
 
-export function startWaiting(): Waiting {
+export function startWaiting(server = receiveServer()): Waiting {
   const bare = newSecret()
-  return { code: formatSecret(bare), server: receiveServer(), bare }
+  return { code: formatSecret(bare), server, bare }
 }
 
 /**
@@ -262,6 +301,11 @@ export function waitForLink(waiting: Waiting): { arrived: Promise<Bundle>; stop(
         await new Promise((done) => window.setTimeout(done, 2000))
         continue
       }
+      // Nor is a server that starts again, or is busy, the end of it.
+      if (res.status >= 500 || res.status === 429) {
+        await new Promise((done) => window.setTimeout(done, 3000))
+        continue
+      }
       if (!res.ok) throw new Error(`${serverTag(waiting.server)} said no (${res.status}).`)
       const { blob } = (await res.json()) as { blob?: string | null }
       if (blob) return openBlob(waiting.bare, blob)
@@ -269,11 +313,6 @@ export function waitForLink(waiting: Waiting): { arrived: Promise<Bundle>; stop(
     throw new Error(stop.signal.aborted ? 'Stopped.' : 'The code ran out. Make a new one.')
   })()
   return { arrived, stop: () => stop.abort() }
-}
-
-/** Makes this device the account a link carried. */
-export function adoptBundle(bundle: Bundle): string {
-  return adopt(bundle)
 }
 
 interface BackupFile {
@@ -329,7 +368,7 @@ export function readBackup(text: string): { locked: boolean; name: string } | nu
   }
 }
 
-export async function restoreBackup(text: string, password = ''): Promise<string> {
+export async function openBackup(text: string, password = ''): Promise<Bundle> {
   const file = JSON.parse(text) as BackupFile
   let account = file.account
   if (file.sealed) {
@@ -345,5 +384,5 @@ export async function restoreBackup(text: string, password = ''): Promise<string
     }
   }
   if (!account || typeof account.k !== 'string') throw new Error('That file is not a Nook backup.')
-  return adopt(account)
+  return account
 }

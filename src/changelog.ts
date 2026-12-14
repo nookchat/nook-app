@@ -17,6 +17,18 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-14-4',
+    title: 'Adding a device is much easier',
+    items: [
+      'The small app can link devices now. Show a QR code or a code in Settings, Devices & backup, or paste a link when you sign in.',
+      'One device shows the code and the other takes it, with clear steps. Nook says when it worked, and what to do when it didn’t.',
+      'Before a device changes account, Nook asks if that’s really you.',
+      'The small app can make a recovery key, save a backup and log out.',
+      'Messages you wrote no longer go missing from your own device, and ones you wrote offline go out the next time you open Nook.',
+      'Spoilers stay hidden in replies and on Home.',
+    ],
+  },
+  {
     id: '2026-12-14-3',
     title: 'A home page worth opening',
     items: [

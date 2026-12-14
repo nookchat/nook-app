@@ -869,6 +869,7 @@ impl NookApp {
         match shown {
             Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
             Some(crate::media::Media::Failed) if !video => tile = tile.child(did_not_come(w, t)),
+            Some(crate::media::Media::Unreadable) if !video && thumb.is_none() => tile = tile.child(cannot_show(w, &f.name, t)),
             _ => {
                 if let Some(thumb) = thumb {
                     tile = tile.child(img(thumb).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover).opacity(0.6));
@@ -941,6 +942,7 @@ impl NookApp {
         match shown {
             Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
             Some(crate::media::Media::Failed) => tile = tile.child(did_not_come(w, t)),
+            Some(crate::media::Media::Unreadable) => tile = tile.child(cannot_show(w, src, t)),
             Some(crate::media::Media::Loading) => tile = tile.children(crate::transfers::along(&key).map(|a| on_its_way(a, w))),
             None => match frame {
                 Some(frame) => tile = tile.child(img(gpui::ImageSource::Render(frame)).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
@@ -1569,6 +1571,22 @@ fn on_its_way(along: crate::transfers::Along, width: f32) -> gpui::Div {
 }
 
 /// In place of a picture that did not come. A click on it asks again.
+/// A picture that came, of a kind that is not drawn here. A click opens the page to save it.
+fn cannot_show(width: f32, name: &str, t: &Theme) -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .text_size(px(12.))
+        .text_color(t.text_muted)
+        .child(icon("file", 18., t.text_secondary))
+        .when(width >= 120., |d| d.child(div().max_w_full().truncate().text_color(t.text_secondary).child(name.to_string())).child("Click to save it"))
+}
+
 fn did_not_come(width: f32, t: &Theme) -> gpui::Div {
     div()
         .size_full()

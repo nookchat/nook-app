@@ -31,7 +31,7 @@ pub const HOME: &str = "https://nookchat.app/";
 /// Passes read from links, by the space's code, until the space takes them.
 static PASSES: Lazy<Mutex<HashMap<String, String>>> = Lazy::new(Default::default);
 
-fn random_code(len: usize) -> String {
+pub(crate) fn random_code(len: usize) -> String {
     let alphabet = CROCKFORD_BASE32.as_bytes();
     let mut out = String::with_capacity(len);
     while out.len() < len {

@@ -6,8 +6,8 @@ import { h } from './dom'
 import { lockup } from './ghost'
 import { icon, type IconName } from './icons'
 import { landing, wantsLanding } from './landing'
-import { backupTaker, linkTaker } from './link-device'
-import { passkeyButton, receiveCode, recoveryTaker } from './sign-in'
+import { backupTaker } from './link-device'
+import { otherDevice, passkeyButton, recoveryTaker } from './sign-in'
 import { passkeysAvailable } from '../net/passkey'
 import { toast } from './toast'
 import { tour } from './tour'
@@ -106,19 +106,10 @@ export function welcome(mount: HTMLElement, invited: boolean): Promise<void> {
     fromFile,
   ])
 
-  // The easy way first: this device shows a code, and the other one, which has a keyboard, types it.
-  const receive = receiveCode()
-  const link = linkTaker()
+  const other = otherDevice()
   const device = h('div', { class: 'welcome-step hidden' }, [
     h('h1', { class: 'welcome-title', text: 'Use my other device' }),
-    receive.el,
-    h('div', { class: 'link-or tiny faint', text: 'or, with the camera or the code from the other device' }),
-    h('ol', { class: 'welcome-steps' }, [
-      h('li', { text: 'On your other device, open Nook.' }),
-      h('li', { text: 'Go to Settings, then Link a device.' }),
-      h('li', { text: 'Scan the QR code it shows, or type its code here.' }),
-    ]),
-    link.el,
+    other.el,
   ])
 
   const recovery = recoveryTaker()
@@ -155,8 +146,7 @@ export function welcome(mount: HTMLElement, invited: boolean): Promise<void> {
     page.classList.toggle('on-landing', advertise && step === choose)
     if (step === intro.el) intro.show(shownBefore === naming ? 'last' : 'first')
     shownBefore = step
-    link.stop()
-    receive.stop()
+    other.stop()
     const shown = (el: HTMLElement): boolean => el.offsetParent !== null
     const field = [...step.querySelectorAll<HTMLElement>('input:not([type="file"])')].find(shown)
     // On the tour that is Next, not Skip.
@@ -172,7 +162,7 @@ export function welcome(mount: HTMLElement, invited: boolean): Promise<void> {
   known.addEventListener('click', () => show(account))
   fromDevice.addEventListener('click', () => {
     show(device)
-    receive.start()
+    other.start()
   })
   fromKey.addEventListener('click', () => show(key))
   fromFile.addEventListener('click', () => show(file))

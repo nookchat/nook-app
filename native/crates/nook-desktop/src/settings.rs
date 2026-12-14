@@ -21,6 +21,7 @@ use crate::widgets::{avatar, button, field_frame, icon, Kind};
 /// The tabs, in the order of the list, with the heading of the section each opens.
 const TABS: &[(&str, &str, &str, &str)] = &[
     ("profile", "Profile", "user", "Account"),
+    ("devices", "Devices & backup", "device", "Account"),
     ("servers", "Servers", "server", "Account"),
     ("mcp", "MCP", "bot", "Account"),
     ("appearance", "Appearance", "sun", "App"),
@@ -80,15 +81,7 @@ impl NookApp {
         // What was found out last time may no longer be so.
         self.settings.server_tests.retain(|_, answer| answer.is_none());
         self.settings.update_found = None;
-        self.field_a.update(cx, |f, cx| {
-            f.masked = false;
-            f.set_placeholder("Your name".to_string(), cx);
-            f.set_text(me::display_name(), cx);
-        });
-        self.field_b.update(cx, |f, cx| {
-            f.set_placeholder("nook.example.org".to_string(), cx);
-            f.set_text(String::new(), cx);
-        });
+        self.fill_settings_fields(cx);
         // The meter moves while the Voice tab is open and sound is on.
         self.settings.meter = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(50)).await;
@@ -109,6 +102,20 @@ impl NookApp {
         self.load_devices(cx);
         let _ = window;
         cx.notify();
+    }
+
+    /// Your name, and an empty field for a server, as the settings pages show them.
+    pub fn fill_settings_fields(&mut self, cx: &mut Context<Self>) {
+        self.field_a.update(cx, |f, cx| {
+            f.masked = false;
+            f.multiline = false;
+            f.set_placeholder("Your name".to_string(), cx);
+            f.set_text(me::display_name(), cx);
+        });
+        self.field_b.update(cx, |f, cx| {
+            f.set_placeholder("nook.example.org".to_string(), cx);
+            f.set_text(String::new(), cx);
+        });
     }
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,6 +463,7 @@ impl NookApp {
                 let profile = self.settings_profile(window, cx);
                 div().flex().flex_col().gap(px(20.)).child(profile).children(self.settings_old_app(cx)).child(self.settings_delete_account(cx)).into_any_element()
             }
+            "devices" => self.settings_devices(cx),
             "mcp" => self.settings_mcp(cx),
             "servers" => self.settings_servers(window, cx),
             "appearance" => self.settings_appearance(cx),

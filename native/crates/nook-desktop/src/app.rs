@@ -73,6 +73,13 @@ pub enum Dialog {
     /// Words, or a sticky note, on the open whiteboard.
     BoardWords,
     DeleteAccount,
+    /// A code for a new device to become this account.
+    LinkDevice,
+    /// The recovery key just made.
+    RecoveryKey,
+    SaveBackup,
+    /// `about`: what it costs, worked out as it opens.
+    LogOut { about: String },
 }
 
 /// What the message list is drawing, so it is only rebuilt when that changes.
@@ -207,7 +214,7 @@ pub struct NookApp {
     pub link_input: Entity<TextInput>,
     /// The code this device shows while it waits to be linked.
     pub waiting: Option<nook_core::link::Waiting>,
-    wait_stop: Arc<std::sync::atomic::AtomicBool>,
+    pub linking: crate::linking::Linking,
     /// The account the Electron app has on this computer, while there is none here.
     pub found: Option<nook_core::import::Found>,
     /// It is offered before the tour, until it is turned down.
@@ -254,7 +261,7 @@ impl NookApp {
         });
         let gif_search = cx.new(|cx| TextInput::new(cx, "Search GIFs"));
         let home_join = cx.new(|cx| TextInput::new(cx, "Paste an invite link or code"));
-        let link_input = cx.new(|cx| TextInput::new(cx, "Paste the link or code from your other device"));
+        let link_input = cx.new(|cx| TextInput::new(cx, "Paste a link, or type a code"));
         let field_b = cx.new(|cx| TextInput::new(cx, ""));
         let emoji_search = cx.new(|cx| TextInput::new(cx, "Find an emoji"));
         let search_input = cx.new(|cx| TextInput::new(cx, "Search this space"));
@@ -307,13 +314,15 @@ impl NookApp {
             }
         }));
         subs.push(cx.subscribe_in(&welcome_server, window, |this, _, event: &InputEvent, window, cx| {
-            if *event == InputEvent::Submit {
+            if *event == InputEvent::Submit && this.has_account {
+                this.take_link(cx)
+            } else if *event == InputEvent::Submit {
                 this.finish_welcome(window, cx)
             }
         }));
-        subs.push(cx.subscribe_in(&link_input, window, |this, _, event: &InputEvent, window, cx| {
+        subs.push(cx.subscribe_in(&link_input, window, |this, _, event: &InputEvent, _, cx| {
             if *event == InputEvent::Submit {
-                this.take_link(window, cx)
+                this.take_link(cx)
             }
         }));
         subs.push(cx.subscribe_in(&field_a, window, |this, _, event: &InputEvent, window, cx| this.on_dialog_field(event, window, cx)));
@@ -405,7 +414,7 @@ impl NookApp {
                 // Your status, also as it changes on your other devices.
                 crate::status::tell_all();
                 // The tray's dot: what would have notified you, as the Electron app counts it.
-                let loud: usize = registry::all().iter().map(|s| { let (_, mentions, direct) = s.unread(|_| false); mentions + direct }).sum();
+                let loud: usize = registry::all().iter().map(|s| { let (_, mentions, direct) = s.unread(|c| crate::notify::channel_muted(&s.room.id, c)); mentions + direct }).sum();
                 crate::tray::set_unread(loud as u32);
                 if (now || was) && this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
@@ -619,7 +628,7 @@ impl NookApp {
             has_account: false,
             link_input,
             waiting: None,
-            wait_stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            linking: Default::default(),
             found,
             offer_found,
             came_over,
@@ -673,7 +682,8 @@ impl NookApp {
         let t = theme(cx);
         div()
             .absolute()
-            .top(px(52.))
+            // Over the talk, clear of the buttons at the top and the message box.
+            .bottom(px(96.))
             .right(px(20.))
             .w(px(380.))
             .flex()
@@ -944,15 +954,19 @@ impl NookApp {
                     this.say("A file did not send. It waits above the message box.", cx);
                     return;
                 }
-                let s = this.sending.remove(at);
-                let files = std::mem::take(&mut *s.sent.lock());
+                let s = &this.sending[at];
+                let files = s.sent.lock().clone();
                 if let Some(to) = s.channel.strip_prefix('@') {
                     if s.space.write(|c| c.say_direct(to, &s.text, &files)).is_none() {
-                        this.say("They can't get direct messages here yet.", cx);
+                        // It stays, with what was written: only the sending is left to try again.
+                        this.sending[at].error = Some("They can't get direct messages here yet.".into());
+                        cx.notify();
+                        return;
                     }
                 } else {
                     s.space.write(|c| c.say(&s.text, &s.channel, s.reply.as_deref(), false, false, &files));
                 }
+                this.sending.remove(at);
                 cx.notify();
             });
         })
@@ -1090,9 +1104,11 @@ impl NookApp {
                 let ch = self.channel_in(&s);
                 s.chat.lock().log.channel_list(false).into_iter().find(|c| c.name == ch).map(|c| c.topic).unwrap_or_default()
             }).unwrap_or_default(), ""),
+            Dialog::LinkDevice => ("XXXX-XXXX-XXXX", String::new(), ""),
+            Dialog::SaveBackup => ("A password for the file", String::new(), ""),
             _ => ("", String::new(), ""),
         };
-        let masked = matches!(dialog, Dialog::Password { .. });
+        let masked = matches!(dialog, Dialog::Password { .. } | Dialog::SaveBackup);
         // Words on a whiteboard can be on more than one line: shift and enter starts one.
         let lines = dialog == Dialog::BoardWords;
         self.field_a.update(cx, |f, cx| {
@@ -1117,13 +1133,29 @@ impl NookApp {
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog == Some(Dialog::LinkDevice) {
+            self.end_link();
+            self.linking.giving = None;
+            self.linking.busy = false;
+        }
+        self.linking.made_key = None;
         self.dialog = None;
         self.error = None;
+        // The dialog borrowed the fields of the settings under it.
+        if self.settings_open() {
+            self.fill_settings_fields(cx);
+        }
         crate::widgets::input::focus(&self.composer, window, cx);
         cx.notify();
     }
 
     fn on_dialog_field(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.linking.locked.is_some() {
+            if *event == InputEvent::Submit {
+                self.open_locked_backup(cx);
+            }
+            return;
+        }
         if self.dialog.is_none() && self.settings_open() {
             match event {
                 InputEvent::Submit => self.settings_submit(window, cx),
@@ -1270,6 +1302,9 @@ impl NookApp {
             }
             Some(Dialog::LeaveSpace) => self.leave_space(window, cx),
             Some(Dialog::DeleteAccount) => self.delete_account(window, cx),
+            Some(Dialog::LinkDevice) => self.send_to_code(cx),
+            Some(Dialog::SaveBackup) => self.save_backup(window, cx),
+            Some(Dialog::LogOut { .. }) => crate::account::forget_here(cx),
             Some(Dialog::Poll) => self.submit_poll(&a, &b, window, cx),
             Some(Dialog::StatusWords) => {
                 crate::status::save(None, Some(&a));
@@ -1350,7 +1385,7 @@ impl NookApp {
     }
 
     /// The account came over: off to the spaces.
-    fn adopted(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn adopted(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = None;
         self.waiting = None;
         self.error = None;
@@ -1369,7 +1404,8 @@ impl NookApp {
         nook_core::rt::spawn(registry::load());
         crate::widgets::input::focus(&self.composer, window, cx);
         self.say(format!("Welcome back, {}.", me::display_name()), cx);
-        self.whats_new_after_start(cx);
+        // Nobody was "last here" on a device that has only just become them.
+        crate::whats_new::mark_seen();
     }
 
     /// Copies the account of the Electron app on this computer.
@@ -1393,69 +1429,6 @@ impl NookApp {
                 cx.notify();
             }
         }
-    }
-
-    /// Takes a link another device made ("Link a device" there).
-    pub fn take_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.link_input.read(cx).text().to_string();
-        let fallback = default_server();
-        let Some((code, server)) = nook_core::link::read_offer(&raw, &fallback) else {
-            self.error = Some("That isn't a link code. Paste the whole link, or the code and its server as CODE@server.".into());
-            return cx.notify();
-        };
-        self.busy = Some("Linking…".into());
-        self.error = None;
-        cx.notify();
-        let task = cx.background_executor().spawn(async move { nook_core::rt::wait(nook_core::link::take_offer(&code, &server)) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(name) => this.adopted(name, window, cx),
-                Err(e) => {
-                    this.busy = None;
-                    this.error = Some(e);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Shows a code here for the signed-in device to type, and waits for the account.
-    pub fn show_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = server_url(self.welcome_server.read(cx).text());
-        let server = if typed.is_empty() { default_server() } else { typed };
-        if server.is_empty() {
-            self.error = Some("Paste your server's address first: the link waits there.".into());
-            return cx.notify();
-        }
-        self.wait_stop.store(false, std::sync::atomic::Ordering::SeqCst);
-        let waiting = nook_core::link::start_waiting(&server);
-        self.waiting = Some(waiting.clone());
-        self.error = None;
-        cx.notify();
-        let stop = self.wait_stop.clone();
-        let task = cx.background_executor().spawn(async move { nook_core::rt::wait(nook_core::link::wait_for_link(waiting, move || stop.load(std::sync::atomic::Ordering::SeqCst))) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(name) => this.adopted(name, window, cx),
-                Err(e) => {
-                    if this.waiting.is_some() {
-                        this.waiting = None;
-                        this.error = Some(e);
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub fn stop_waiting(&mut self, cx: &mut Context<Self>) {
-        self.wait_stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.waiting = None;
-        cx.notify();
     }
 
     fn finish_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1607,6 +1580,8 @@ impl NookApp {
             generation: if channel.starts_with('@') { self.generation } else { generation },
         };
         if shown == self.shown {
+            // Nothing new here, but one of them may have been asked for.
+            self.take_jump();
             return;
         }
         let same_place = shown.room == self.shown.room && shown.channel == self.shown.channel;
@@ -1656,7 +1631,7 @@ impl Focusable for NookApp {
 impl Render for NookApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window_active = window.is_window_active();
-        self.sweep_videos(window);
+        self.sweep_videos(window, cx);
         self.select.new_frame();
         let t = theme(cx);
         let body = if self.viewer.is_some() {
@@ -1706,9 +1681,13 @@ impl Render for NookApp {
                     None => this.say("Join a voice channel to share your screen.", cx),
                 }
             }))
-            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
                 let list: Vec<std::path::PathBuf> = paths.paths().to_vec();
-                this.add_paths(list, cx);
+                if this.welcomed {
+                    this.add_paths(list, cx);
+                } else if let (Some(file), true) = (list.first(), this.has_account) {
+                    this.take_backup(file, window, cx);
+                }
             }))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" && this.came_over {
@@ -1770,7 +1749,7 @@ impl Render for NookApp {
                     .justify_center()
                     .child(div().px(px(20.)).py(px(14.)).rounded(px(14.)).bg(t.surface_1).font_weight(FontWeight::SEMIBOLD).child(b))
             }))
-            .children((self.notify_offer && self.welcomed && !self.came_over && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
+            .children((self.notify_offer && self.welcomed && !self.came_over && self.whats_new.is_none() && self.dialog.is_none() && self.viewer.is_none() && !self.settings_open()).then(|| self.render_notify_offer(cx)))
             .children(self.render_clips(window, cx))
             .children(self.render_call_card(cx))
             .children(self.render_whats_new(window, cx))

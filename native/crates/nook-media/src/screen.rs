@@ -523,7 +523,7 @@ pub(crate) struct ScreensInner {
     space: Weak<Space>,
     watching: Mutex<HashMap<String, Arc<Link>>>,
     host: Mutex<Option<Arc<Host>>>,
-    ice: Mutex<Option<Ice>>,
+    ice: Mutex<Option<(Ice, Instant)>>,
     me: Weak<ScreensInner>,
 }
 
@@ -862,14 +862,16 @@ impl ScreensInner {
     }
 
     async fn ice(&self) -> Ice {
-        let taken = self.ice.lock().clone();
-        if let Some(ice) = taken {
-            return ice;
+        let held = self.ice.lock().clone();
+        if let Some((ice, _)) = held.as_ref().filter(|(_, since)| since.elapsed() < link::ICE_FRESH) {
+            return ice.clone();
         }
         let server = self.space.upgrade().map(|s| s.server.clone()).unwrap_or_default();
         // No answer is not kept: the next one to watch asks again.
-        let Some(ice) = link::fetch_ice(&server).await else { return Ice::default() };
-        *self.ice.lock() = Some(ice.clone());
+        let Some(ice) = link::fetch_ice(&server).await else {
+            return held.map(|(ice, _)| ice).unwrap_or_else(|| link::without_answer(&server));
+        };
+        *self.ice.lock() = Some((ice.clone(), Instant::now()));
         ice
     }
 
