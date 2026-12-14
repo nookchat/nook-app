@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gpui::{canvas, div, prelude::*, px, AnyElement, Bounds, Context, DragMoveEvent, FontWeight, MouseButton, Pixels, SharedString, Window};
 use nook_core::book::{add_server, default_server, known_servers, own_servers, set_default_server};
+use nook_core::cluster::Answer;
 use nook_core::me;
 use nook_core::registry;
 use nook_media::audio::{self, MicSettings, LOUD_DB, QUIET_DB};
@@ -14,6 +15,7 @@ use nook_media::dsp::{BANDS, EQ_RANGE, PRESETS, VOICES};
 
 use crate::app::NookApp;
 use crate::theme::{self, theme, Mode, DISPLAY};
+use crate::update::{self, Found, State};
 use crate::widgets::{avatar, button, field_frame, icon, Kind};
 
 /// The tabs, in the order of the list, with the heading of the section each opens.
@@ -43,6 +45,11 @@ pub struct SettingsState {
     pub sliders: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     pub test_error: Option<String>,
     pub meter: Option<gpui::Task<()>>,
+    /// What the last test of each server said, by address. None while one is under way.
+    pub server_tests: HashMap<String, Option<Answer>>,
+    /// A look for a newer version, asked for on the About page.
+    pub checking_update: bool,
+    pub update_found: Option<Found>,
 }
 
 /// A slider being dragged.
@@ -70,6 +77,9 @@ impl NookApp {
         self.error = None;
         self.settings.tab = Some(tab.unwrap_or("profile"));
         self.settings.open_select = None;
+        // What was found out last time may no longer be so.
+        self.settings.server_tests.retain(|_, answer| answer.is_none());
+        self.settings.update_found = None;
         self.field_a.update(cx, |f, cx| {
             f.masked = false;
             f.set_placeholder("Your name".to_string(), cx);
@@ -84,6 +94,10 @@ impl NookApp {
             cx.background_executor().timer(Duration::from_millis(50)).await;
             let alive = this.update(cx, |this, cx| {
                 if this.settings.tab == Some("voice") && audio::running().is_some() {
+                    cx.notify();
+                }
+                // The words on the About page follow the download.
+                if this.settings.tab == Some("about") && this.settings.checking_update {
                     cx.notify();
                 }
                 this.settings.tab.is_some()
@@ -311,6 +325,44 @@ impl NookApp {
             );
         }
         div().flex().flex_col().gap(px(10.)).child(presets).child(bands)
+    }
+
+    /// Sees whether a server answers, and how fast.
+    fn test_server(&mut self, server: String, cx: &mut Context<Self>) {
+        if matches!(self.settings.server_tests.get(&server), Some(None)) {
+            return;
+        }
+        self.settings.server_tests.insert(server.clone(), None);
+        cx.notify();
+        let asked = server.clone();
+        let work = nook_core::rt::spawn(async move { nook_core::cluster::test_server(&asked).await });
+        cx.spawn(async move |this, cx| {
+            let answer = work.await.unwrap_or(Answer::Silent);
+            let _ = this.update(cx, |this, cx| {
+                this.settings.server_tests.insert(server, Some(answer));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.settings.checking_update {
+            return;
+        }
+        self.settings.checking_update = true;
+        self.settings.update_found = None;
+        cx.notify();
+        let work = nook_core::rt::spawn(update::check());
+        cx.spawn(async move |this, cx| {
+            let found = work.await.unwrap_or(Found::Failed);
+            let _ = this.update(cx, |this, cx| {
+                this.settings.checking_update = false;
+                this.settings.update_found = Some(found);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_test(&mut self, cx: &mut Context<Self>) {
@@ -546,18 +598,37 @@ impl NookApp {
         let row = |server: &String, mine: bool, cx: &mut Context<Self>| {
             let is_default = *server == chosen;
             let pick = server.clone();
+            let tested = server.clone();
+            let test = self.settings.server_tests.get(server);
+            let testing = matches!(test, Some(None));
+            let said = test.map(|answer| match answer {
+                None => ("Testing…".to_string(), t.text_muted),
+                Some(Answer::Up { ms, version }) if version.is_empty() => (format!("Connected · {ms} ms"), t.good()),
+                Some(Answer::Up { ms, version }) => (format!("Connected · {ms} ms · server {version}"), t.good()),
+                Some(Answer::NotNook) => ("Something answered, but not a working Nook server.".to_string(), t.danger),
+                Some(Answer::Silent) => ("No answer. The server may be down, or the address wrong.".to_string(), t.danger),
+            });
             div()
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .px(px(14.))
+                .py(px(7.))
                 .min_h(px(52.))
                 .rounded(px(10.))
                 .border_1()
                 .border_color(t.border)
                 .child(icon("server", 16., t.text_secondary))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(nook_core::server::server_tag(server)))
-                .child(div().text_size(px(12.)).text_color(t.text_muted).truncate().child(server.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().truncate().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(nook_core::server::server_tag(server)))
+                        .child(div().truncate().text_size(px(12.)).line_height(px(17.)).text_color(t.text_muted).child(server.clone()))
+                        .children(said.map(|(words, colour)| div().text_size(px(12.)).line_height(px(17.)).text_color(colour).child(words))),
+                )
                 .when(is_default, |d| d.child(div().px(px(8.)).py(px(2.)).rounded(px(999.)).bg(t.accent_soft).text_color(t.accent_text).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Default")))
                 .when(!is_default && mine, |d| {
                     d.child(button(SharedString::from(format!("default-{server}")), "Make default", Kind::Secondary, cx).on_click(cx.listener(move |this, _, _, cx| {
@@ -565,6 +636,11 @@ impl NookApp {
                         this.say("New spaces go there now.", cx);
                     })))
                 })
+                .child(
+                    button(SharedString::from(format!("test-{server}")), "Test connection", Kind::Secondary, cx)
+                        .when(testing, |b| b.opacity(0.5))
+                        .on_click(cx.listener(move |this, _, _, cx| this.test_server(tested.clone(), cx))),
+                )
         };
         let mut yours = self.section("Your servers", cx);
         if own.is_empty() {
@@ -726,8 +802,43 @@ impl NookApp {
 
     fn settings_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let dir = nook_core::store::store().dir().display().to_string();
+        let checking = self.settings.checking_update;
+        let state = update::state();
+        let said = match (&state, update::fetching(), &self.settings.update_found) {
+            (State::Ready(v), ..) => Some(format!("Nook {v} has downloaded. Restart to use it.")),
+            (State::Manual(v), ..) => Some(format!("Nook {v} is out, but could not be put in place here. Download it and install it over this one.")),
+            (_, Some(v), _) => Some(format!("Nook {v} is downloading…")),
+            _ if checking => Some("Checking…".to_string()),
+            (_, _, Some(Found::Newest)) => Some("This is the newest version.".to_string()),
+            (_, _, Some(Found::NoFile(v))) => Some(format!("Nook {v} is out, but not for this computer yet. Try again later.")),
+            (_, _, Some(Found::Source)) => Some("This copy of Nook does not update itself. Get the newest one from the releases page.".to_string()),
+            (_, _, Some(Found::Failed)) => Some("The check did not get through. Try again in a moment.".to_string()),
+            _ => None,
+        };
+        let update_button = match state {
+            State::Ready(_) => button("update-restart", "Restart to update", Kind::Primary, cx).on_click(cx.listener(|_, _, _, cx| update::restart(cx))),
+            State::Manual(_) => button("update-get", "Download", Kind::Primary, cx).on_click(cx.listener(|_, _, _, cx| cx.open_url(update::RELEASES))),
+            State::Idle => button("update-check", "Check for updates", Kind::Secondary, cx)
+                .when(checking, |b| b.opacity(0.5))
+                .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
+        };
         self.section("Nook", cx)
-            .child(div().text_size(px(14.)).child(format!("Version {} · the native desktop app", env!("CARGO_PKG_VERSION"))))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(14.)).child(format!("Version {} · the native desktop app", update::current())))
+                            .children(said.map(|words| note(&words, cx))),
+                    )
+                    .child(update_button),
+            )
             .child(note("Chat, voice and screens, wire-compatible with the web and Electron apps.", cx))
             .child(note(&format!("Your data on this computer: {dir}"), cx))
             .child(div().flex().child(button("whats-new", "What’s new", Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| this.show_all_changes(cx)))))

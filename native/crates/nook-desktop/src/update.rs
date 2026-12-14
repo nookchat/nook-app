@@ -25,6 +25,8 @@ const SUMS: &str = "SHA256SUMS.txt";
 /// The first look is soon after start, then every few hours.
 const FIRST_LOOK: Duration = Duration::from_secs(20);
 const LOOK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long GitHub has to say what the latest release is.
+const ANSWER: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -37,9 +39,31 @@ pub enum State {
 }
 
 static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State::Idle));
+/// The version being downloaded.
+static FETCHING: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+/// One look at a time: two would both swap the exe.
+static LOOKING: Lazy<tokio::sync::Mutex<()>> = Lazy::new(|| tokio::sync::Mutex::new(()));
+
+/// What a look for a newer version came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Found {
+    Newest,
+    /// A newer version is in place, or out and not in place: `state()` says which.
+    Newer,
+    /// A newer version is out, and its file for this system is not there.
+    NoFile(String),
+    /// A build from source, or one that cannot swap itself.
+    Source,
+    Failed,
+}
 
 pub fn state() -> State {
     STATE.lock().clone()
+}
+
+/// The version being downloaded now, if one is.
+pub fn fetching() -> Option<String> {
+    FETCHING.lock().clone()
 }
 
 pub fn current() -> &'static str {
@@ -54,21 +78,44 @@ pub fn start() {
         return;
     };
     remove_old(&exe);
-    if cfg!(debug_assertions) || exe.components().any(|c| c.as_os_str() == "target") {
+    if from_source(&exe) {
         log::info!("update: a build from source, so no updates");
         return;
     }
     nook_core::rt::spawn(async move {
         tokio::time::sleep(FIRST_LOOK).await;
         loop {
-            if matches!(state(), State::Idle) {
-                if let Err(err) = look(&exe).await {
-                    log::warn!("update: {err}");
-                }
-            }
+            look_once(&exe).await;
             tokio::time::sleep(LOOK_EVERY).await;
         }
     });
+}
+
+fn from_source(exe: &Path) -> bool {
+    cfg!(debug_assertions) || exe.components().any(|c| c.as_os_str() == "target")
+}
+
+/// Check for updates, from the About page. Waits for a look already under way.
+pub async fn check() -> Found {
+    let exe = std::env::current_exe().ok().and_then(|e| installed(&e));
+    match exe.filter(|e| !from_source(e)) {
+        Some(exe) => look_once(&exe).await,
+        None => Found::Source,
+    }
+}
+
+async fn look_once(exe: &Path) -> Found {
+    let _one = LOOKING.lock().await;
+    // The exe has been swapped already, or could not be: another go waits for the next start.
+    if state() != State::Idle {
+        return Found::Newer;
+    }
+    let found = look(exe).await;
+    *FETCHING.lock() = None;
+    found.unwrap_or_else(|err| {
+        log::warn!("update: {err}");
+        Found::Failed
+    })
 }
 
 /// What an update replaces: the exe, or on a Mac the Nook.app it runs in.
@@ -113,21 +160,22 @@ fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder().user_agent(concat!("nook-native/", env!("CARGO_PKG_VERSION"))).timeout(Duration::from_secs(600)).build().map_err(|e| e.to_string())
 }
 
-async fn look(exe: &Path) -> Result<(), String> {
+async fn look(exe: &Path) -> Result<Found, String> {
     let http = client()?;
-    let release: serde_json::Value = http.get(LATEST).header("accept", "application/vnd.github+json").send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+    let release: serde_json::Value = http.get(LATEST).timeout(ANSWER).header("accept", "application/vnd.github+json").send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
     let tag = release.get("tag_name").and_then(|v| v.as_str()).ok_or("the release has no tag")?;
     let version = tag.trim_start_matches('v').to_string();
     if !newer(&version, current()) {
-        return Ok(());
+        return Ok(Found::Newest);
     }
     let asset = |name: &str| -> Option<String> {
         release.get("assets")?.as_array()?.iter().find(|a| a.get("name").and_then(|n| n.as_str()) == Some(name))?.get("browser_download_url")?.as_str().map(String::from)
     };
     // A release without the native app (or without its sums yet) is left alone: the next look sees.
     let (Some(exe_url), Some(sums_url)) = (asset(ASSET), asset(SUMS)) else {
-        return Ok(());
+        return Ok(Found::NoFile(version));
     };
+    *FETCHING.lock() = Some(version.clone());
     let sums = http.get(&sums_url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?.text().await.map_err(|e| e.to_string())?;
     let want = sums
         .lines()
@@ -151,7 +199,7 @@ async fn look(exe: &Path) -> Result<(), String> {
             *STATE.lock() = State::Manual(version);
         }
     }
-    Ok(())
+    Ok(Found::Newer)
 }
 
 /// The new Nook.app out of the zip beside the old, the old aside, the new in its place. `ditto`
