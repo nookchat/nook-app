@@ -6325,19 +6325,21 @@ input[type="range"].vp-volume {
   flex-direction: column;
 }
 
-/* Back to the newest message: a round arrow at the bottom right of the conversation. */
-/* button.to-bottom, not .to-bottom: button.icon-only would narrow it into an oval. */
+/* Back down to the newest message, in the middle at the foot of the conversation. */
 button.to-bottom {
   position: absolute;
-  right: max(20px, calc((100% - var(--chat-column)) / 2 + 20px));
+  left: 50%;
   bottom: 12px;
   z-index: 5;
-  width: 44px;
-  min-width: 44px;
-  height: 44px;
-  min-height: 44px;
-  padding: 0;
-  border-radius: var(--icon-btn-radius);
+  height: 40px;
+  min-height: 40px;
+  padding: 0 18px 0 14px;
+  gap: 6px;
+  border-radius: 999px;
+  font-weight: 600;
+  white-space: nowrap;
+  /* Not transform: a press may have one of its own. */
+  translate: -50% 0;
   background: var(--beam);
   color: var(--beam-fg);
   border-color: transparent;

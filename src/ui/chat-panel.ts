@@ -603,11 +603,9 @@ export class ChatPanel {
     this.toBottom = h(
       'button',
       {
-        class: 'to-bottom icon-only hidden',
-        ariaLabel: 'Jump to the newest',
-        title: 'Jump to the newest',
+        class: 'to-bottom hidden',
       },
-      [icon('arrow-down', 20)],
+      [icon('arrow-down', 16), 'Skip to present'],
     )
     let pressedAt = 0
     this.toBottom.addEventListener('pointerdown', (ev) => {

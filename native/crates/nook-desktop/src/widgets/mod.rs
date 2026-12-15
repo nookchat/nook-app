@@ -1,5 +1,6 @@
 //! The small pieces every screen is built from: icons, faces, buttons, fields.
 
+mod history;
 pub mod input;
 
 use std::collections::HashMap;
@@ -147,6 +148,37 @@ fn colours(kind: Kind, t: &Theme) -> (Hsla, Hsla, Hsla) {
 pub fn progress(part: f32, fill: Hsla, behind: Hsla) -> Div {
     div().h(px(4.)).rounded(px(2.)).overflow_hidden().bg(behind).child(div().h_full().rounded(px(2.)).bg(fill).w(gpui::relative(part.clamp(0., 1.))))
 }
+
+/// The way back down to the newest message, in the middle at the foot of the messages. Its parent
+/// must be `relative`.
+pub fn skip_to_present(id: &'static str, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .absolute()
+        .bottom(px(12.))
+        .left_1_2()
+        .ml(px(-SKIP_WIDTH / 2.))
+        .w(px(SKIP_WIDTH))
+        .h(px(36.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .rounded_full()
+        .bg(t.brand)
+        .text_color(t.on_brand)
+        .text_size(px(13.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .shadow_lg()
+        .occlude()
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.92))
+        .child(icon("arrow-down", 15., t.on_brand))
+        .child("Skip to present")
+}
+
+const SKIP_WIDTH: f32 = 158.;
 
 /// A square button holding one icon.
 pub fn icon_button(id: impl Into<ElementId>, name: &str, size: f32, cx: &App) -> Stateful<Div> {

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, FontWeight, ListAlignment, ListState, SharedString, Subscription, Task, Window};
+use gpui::{div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, FollowMode, FontWeight, ListAlignment, ListOffset, ListState, SharedString, Subscription, Task, Window};
 use nook_core::book::{add_server, default_server, known_servers, new_space_server, set_default_server};
 use nook_core::log::Message;
 use nook_core::me;
@@ -104,6 +104,8 @@ pub struct NookApp {
     pub field_a: Entity<TextInput>,
     pub field_b: Entity<TextInput>,
     pub list: ListState,
+    /// The thread the panel last drew, and how many messages were in it.
+    pub thread_drawn: (String, usize),
     pub shown: Shown,
     pub messages: Arc<Vec<Arc<Message>>>,
     pub by_id: HashMap<String, usize>,
@@ -148,6 +150,8 @@ pub struct NookApp {
     pub wave_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub overview_bounds: Option<gpui::Bounds<gpui::Pixels>>,
     pub note_editor: Entity<TextInput>,
+    /// How far the reading side of a note is scrolled: it goes along with the writing side.
+    pub note_reader: gpui::ScrollHandle,
     /// The GIF picker, while open, and what is typed to look for.
     pub gifs: Option<crate::gif::GifPicker>,
     pub gif_search: Entity<TextInput>,
@@ -254,9 +258,7 @@ impl NookApp {
         let note_editor = cx.new(|cx| {
             let mut i = TextInput::new(cx, "# A heading\n\nWrite in markdown. Everybody in this space can read and change it.").multiline();
             i.max_len = Some(60_000);
-            // A note grows with what is in it, and Enter starts a new line.
-            i.max_lines = 1_000_000;
-            i.enter_is_newline = true;
+            i.page = true;
             i
         });
         let gif_search = cx.new(|cx| TextInput::new(cx, "Search GIFs"));
@@ -299,8 +301,10 @@ impl NookApp {
             _ => {}
         }));
         subs.push(cx.subscribe_in(&note_editor, window, |this, _, event: &InputEvent, _, cx| {
-            if *event == InputEvent::Changed {
-                this.note_typed(cx);
+            match event {
+                InputEvent::Changed => this.note_typed(cx),
+                InputEvent::Scrolled => this.note_scrolled(cx),
+                _ => {}
             }
         }));
         subs.push(cx.subscribe_in(&home_join, window, |this, _, event: &InputEvent, window, cx| {
@@ -556,6 +560,7 @@ impl NookApp {
             field_a,
             field_b,
             list: ListState::new(0, ListAlignment::Bottom, px(800.)),
+            thread_drawn: Default::default(),
             shown: Shown::default(),
             messages: Arc::new(Vec::new()),
             by_id: HashMap::new(),
@@ -587,6 +592,7 @@ impl NookApp {
             wave_bounds: None,
             overview_bounds: None,
             note_editor,
+            note_reader: gpui::ScrollHandle::new(),
             gifs: None,
             gif_search,
             gif_typed: 0,
@@ -1081,6 +1087,7 @@ impl NookApp {
             return self.open_settings(None, window, cx);
         }
         self.error = None;
+        self.settings.person_sound_open = false;
         let (a_hint, a_text, b_hint): (&str, String, &str) = match &dialog {
             Dialog::Join => ("Paste an invite link or code", String::new(), ""),
             Dialog::Password { .. } => ("The space's password", String::new(), ""),
@@ -1128,7 +1135,12 @@ impl NookApp {
             }, cx);
         });
         self.dialog = Some(dialog);
-        crate::widgets::input::focus(&self.field_a, window, cx);
+        if a_hint.is_empty() {
+            // No field in it to write in: the keys, such as escape, are the window's.
+            window.focus(&self.focus, cx);
+        } else {
+            crate::widgets::input::focus(&self.field_a, window, cx);
+        }
         cx.notify();
     }
 
@@ -1524,6 +1536,7 @@ impl NookApp {
             return;
         }
         if !self.outbox.is_empty() {
+            self.to_present();
             return self.send_with_files(space, channel, text, cx);
         }
         if text.trim().is_empty() {
@@ -1532,6 +1545,8 @@ impl NookApp {
         if text.starts_with('/') && !text.starts_with("/me ") && self.run_command(&text, &space, &channel, _window, cx) {
             return;
         }
+        // What you say is the newest, and you see it go.
+        self.to_present();
         if let Some(rest) = text.strip_prefix("/me ") {
             if !channel.starts_with('@') {
                 space.write(|c| c.say(rest, &channel, None, false, true, &[]));
@@ -1561,6 +1576,11 @@ impl NookApp {
         cx.notify();
     }
 
+    /// The newest message in view, and it stays so as more come in, until somebody scrolls up.
+    pub fn to_present(&self) {
+        self.list.set_follow_mode(FollowMode::Tail);
+    }
+
     /// Rebuilds what the list draws when the channel or its messages moved.
     pub fn refresh_messages(&mut self, space: &Space, channel: &str) {
         let (messages, generation) = {
@@ -1586,14 +1606,21 @@ impl NookApp {
         }
         let same_place = shown.room == self.shown.room && shown.channel == self.shown.channel;
         self.by_id = messages.iter().enumerate().map(|(i, m)| (m.id.clone(), i)).collect();
-        self.messages = messages;
+        let before = std::mem::replace(&mut self.messages, messages);
         if same_place {
             let old = self.list.item_count();
-            // Rows may change in place (an edit, a reaction): redraw them all, keep the place.
+            // Rows may change in place (an edit, a reaction): redraw them all, keep the place. At
+            // the newest message the list stays there by itself. Further up, the message at the top
+            // stays at the top, whatever came in above it or below.
+            let top = self.list.logical_scroll_top();
+            let kept = (!self.list.is_following_tail()).then(|| place_after(&before, top.item_ix, &self.by_id)).flatten();
             self.list.splice(0..old, self.messages.len());
+            if let Some((item_ix, same)) = kept {
+                self.list.scroll_to(ListOffset { item_ix, offset_in_item: if same { top.offset_in_item } else { px(0.) } });
+            }
         } else {
             self.list.reset(self.messages.len());
-            self.list.scroll_to_end();
+            self.to_present();
             self.open_spoilers.clear();
             self.select.clear();
         }
@@ -1707,6 +1734,9 @@ impl Render for NookApp {
                     this.close_sound_menu(cx);
                 } else if ev.keystroke.key == "escape" && this.share_menu.is_some() {
                     this.close_share_menu(window, cx);
+                } else if ev.keystroke.key == "escape" && this.dialog.is_some() && this.viewer.is_none() {
+                    // One with a field closes from the field.
+                    this.close_dialog(window, cx);
                 } else if ev.keystroke.key == "escape" && this.stage.full && this.viewer.is_none() && this.dialog.is_none() {
                     this.leave_full_stage(window);
                     cx.notify();
@@ -1766,4 +1796,10 @@ impl Render for NookApp {
             }),
             )
     }
+}
+
+/// Where the message at `top` is in the list as it is now, by its id, and whether it is still
+/// there: else the first one after it that is.
+fn place_after(before: &[Arc<Message>], top: usize, now: &HashMap<String, usize>) -> Option<(usize, bool)> {
+    before.iter().enumerate().skip(top).find_map(|(i, m)| now.get(&m.id).map(|at| (*at, i == top)))
 }

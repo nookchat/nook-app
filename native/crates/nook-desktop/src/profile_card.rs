@@ -164,8 +164,6 @@ impl NookApp {
             .relative()
             .flex_none()
             .self_start()
-            .mt(px(-58.))
-            .ml(px(16.))
             .p(px(5.))
             .rounded(px(50.))
             .bg(t.surface_1)
@@ -173,6 +171,8 @@ impl NookApp {
             .when(here && !bot, |d| d.child(div().absolute().right(px(4.)).bottom(px(4.)).child(presence_dot(look, 20., t.surface_1, cx))));
         let words = if bot { "Bot" } else if here { presence_words(&said) } else { "Offline" };
         let who = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -185,9 +185,11 @@ impl NookApp {
                     .child(div().min_w_0().truncate().font_family(crate::theme::DISPLAY).font_weight(FontWeight::BOLD).text_size(px(22.)).line_height(px(28.)).child(shown.clone()))
                     .when(key == founder, |d| d.child(icon("crown", 15., t.warn()))),
             )
-            .child(div().text_size(px(13.)).text_color(t.text_muted).child(format!("{tag} · {words}")));
+            .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(18.)).text_color(t.text_muted).child(format!("{tag} · {words}")));
+        // The name stands beside the picture, in the part of the row that is under the band.
+        let head = div().flex().items_end().gap(px(10.)).mt(px(-52.)).ml(px(16.)).child(face).child(who);
 
-        let mut body = div().flex().flex_col().gap(px(12.)).child(band).child(face).child(who);
+        let mut body = div().flex().flex_col().gap(px(12.)).child(band).child(head);
         if let Some(text) = said.get("statusText").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
             body = body.child(div().text_size(px(14.)).line_height(px(20.)).text_color(t.text_secondary).child(text.to_string()));
         }
@@ -195,21 +197,19 @@ impl NookApp {
         if !plain {
             let colour = t.level_colour(&level.colour).unwrap_or(t.text_secondary);
             body = body.child(
-                div().flex().flex_col().gap(px(6.)).child(heading("Level")).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .self_start()
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(12.))
-                        .bg(t.surface_2)
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(div().size(px(9.)).rounded(px(5.)).bg(colour))
-                        .child(level.name.clone()),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .self_start()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(12.))
+                    .bg(t.surface_2)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(div().size(px(9.)).rounded(px(5.)).bg(colour))
+                    .child(level.name.clone()),
             );
         }
         if said.get("sharing").is_some_and(|v| v.as_bool() == Some(true) || v.is_string()) {

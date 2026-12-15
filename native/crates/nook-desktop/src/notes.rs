@@ -47,9 +47,10 @@ impl NookApp {
         self.save_note_now(cx);
         self.open_board = None;
         let Some(note) = find(space, &id) else { return };
-        self.note_editor.update(cx, |f, cx| f.set_text(note.text.clone(), cx));
+        self.note_editor.update(cx, |f, cx| f.open_text(note.text.clone(), cx));
         self.open_note = Some(OpenNote { room: space.room.id.clone(), id, base: note.version.clone(), was: note.text.clone(), dirty_since: None, typed: 0, touched: false });
         self.side = None;
+        self.note_reader.set_offset(gpui::point(px(0.), px(0.)));
         crate::widgets::input::focus(&self.note_editor, window, cx);
         cx.notify();
     }
@@ -82,6 +83,14 @@ impl NookApp {
         .detach();
     }
 
+    /// The writing side scrolled: the reading side shows the same part of the note.
+    pub fn note_scrolled(&mut self, cx: &mut Context<Self>) {
+        let part = self.note_editor.read(cx).scrolled_part();
+        let most = self.note_reader.max_offset().y;
+        self.note_reader.set_offset(gpui::point(px(0.), -most * part));
+        cx.notify();
+    }
+
     /// Sends what is written and not yet sent, as the parts that changed.
     pub fn save_note_now(&mut self, cx: &mut Context<Self>) {
         let Some(open) = self.open_note.as_mut() else { return };
@@ -100,7 +109,7 @@ impl NookApp {
             open.base = note.version.clone();
             open.was = note.text.clone();
             if note.text != text {
-                self.note_editor.update(cx, |f, cx| f.set_text(note.text, cx));
+                self.note_editor.update(cx, |f, cx| f.take_text(&note.text, cx));
             }
         }
     }
@@ -115,7 +124,7 @@ impl NookApp {
         open.was = note.text.clone();
         let text = note.text.clone();
         if self.note_editor.read(cx).text() != text {
-            self.note_editor.update(cx, |f, cx| f.set_text(text, cx));
+            self.note_editor.update(cx, |f, cx| f.take_text(&text, cx));
         }
     }
 
@@ -266,22 +275,16 @@ impl NookApp {
                     .min_h_0()
                     .child(
                         div()
-                            .id("note-source")
                             .flex_1()
                             .flex_basis(relative(0.))
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
                             .border_r_1()
                             .border_color(t.border)
                             .bg(if focused { t.surface_1 } else { t.surface_0 })
-                            .px(px(20.))
-                            .py(px(16.))
                             .font_family(mono())
                             .text_size(px(14.))
                             .line_height(px(22.))
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, window, cx| crate::widgets::input::focus(&this.note_editor, window, cx)))
                             .child(self.note_editor.clone()),
                     )
                     .child(
@@ -292,7 +295,7 @@ impl NookApp {
                             .min_w_0()
                             .h_full()
                             .child(self.select_layer(crate::select::Area::Note, cx))
-                            .child(div().id(SharedString::from(format!("note-read-{id}"))).size_full().overflow_y_scroll().px(px(28.)).py(px(18.)).child(reading)),
+                            .child(div().id(SharedString::from(format!("note-read-{id}"))).size_full().overflow_y_scroll().track_scroll(&self.note_reader).px(px(28.)).py(px(18.)).child(reading)),
                     ),
             )
             .into_any_element()

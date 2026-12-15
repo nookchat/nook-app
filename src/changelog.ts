@@ -17,6 +17,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-15-3',
+    title: 'Skip to present, and better notes',
+    items: [
+      'Channels always open at the newest message, also on a new device. Scroll up, and Skip to present takes you straight back down.',
+      'In the small app, notes keep what you type in view. Undo, cut, copy, paste and select all work from the keyboard and the right-click menu.',
+      'In the small app, profiles are tidier: the volume is right there, and the other sound settings open when you want them.',
+      'In the small app, tips show above the pointer, not under it.',
+    ],
+  },
+  {
     id: '2026-12-15-2',
     title: 'Type emoji by name, and the small app on Linux',
     items: [
