@@ -66,6 +66,8 @@ fn yt_dlp_asset() -> Option<&'static str> {
         Some("yt-dlp_macos")
     } else if cfg!(windows) {
         Some("yt-dlp.exe")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("yt-dlp_linux")
     } else {
         None
     }
@@ -78,6 +80,8 @@ fn quickjs_asset() -> Option<&'static str> {
         Some("qjs-darwin-x86_64")
     } else if cfg!(windows) {
         Some("qjs-windows-x86_64.exe")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("qjs-linux-x86_64")
     } else {
         None
     }

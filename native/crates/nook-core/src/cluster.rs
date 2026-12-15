@@ -1,7 +1,7 @@
 //! Each server's cluster, as that server says, so a space keeps going when one of them is down.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -147,6 +147,42 @@ pub async fn discover(primary: &str) -> bool {
     true
 }
 
+/// How a server answered a test of the connection to it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// There and back, in milliseconds, and the server's version.
+    Up { ms: u64, version: String },
+    /// Something answered, and it is not a Nook server that works.
+    NotNook,
+    Silent,
+}
+
+/// Tries the server itself, and none of its cluster.
+pub async fn test_server(server: &str) -> Answer {
+    let url = format!("{}/api/v1/health", server_url(server));
+    let ask = || http().get(&url).timeout(Duration::from_millis(ANSWER_MS)).send();
+    let started = Instant::now();
+    let Ok(res) = ask().await else { return Answer::Silent };
+    let mut ms = started.elapsed().as_millis() as u64;
+    let ok = res.status().is_success();
+    let body = res.json::<Value>().await.unwrap_or_default();
+    let Some(version) = nook_version(&body).filter(|_| ok) else { return Answer::NotNook };
+    // The first one may have had to connect; the second is the time a message takes.
+    let started = Instant::now();
+    if ask().await.is_ok() {
+        ms = ms.min(started.elapsed().as_millis() as u64);
+    }
+    Answer::Up { ms: ms.max(1), version }
+}
+
+/// The version in a Nook server's answer. Servers before 1.2 call themselves nook-archive.
+fn nook_version(body: &Value) -> Option<String> {
+    let service = body.get("service")?.as_str()?;
+    // Anybody can run a server: no more of what it says than a version needs.
+    let version = body.get("version").and_then(Value::as_str).unwrap_or_default();
+    matches!(service, "nook-server" | "nook-archive").then(|| version.chars().filter(|c| c.is_ascii_graphic()).take(20).collect())
+}
+
 pub struct Ask<'a> {
     pub method: reqwest::Method,
     pub headers: Vec<(&'a str, String)>,
@@ -187,4 +223,19 @@ pub async fn ask_with(primary: &str, path: &str, ask: Ask<'_>) -> Option<reqwest
 
 pub async fn ask(primary: &str, path: &str) -> Option<reqwest::Response> {
     ask_with(primary, path, Ask::default()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_nook_server_passes_the_test() {
+        assert_eq!(nook_version(&json!({ "service": "nook-server", "version": "1.5.1" })).as_deref(), Some("1.5.1"));
+        assert_eq!(nook_version(&json!({ "service": "nook-archive" })).as_deref(), Some(""));
+        assert_eq!(nook_version(&json!({ "service": "other", "version": "1.5.1" })), None);
+        assert_eq!(nook_version(&Value::Null), None);
+        let long = nook_version(&json!({ "service": "nook-server", "version": "1\n".repeat(50) })).unwrap();
+        assert_eq!(long, "1".repeat(20));
+    }
 }

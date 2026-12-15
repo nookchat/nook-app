@@ -254,10 +254,36 @@ pub fn mode(cx: &App) -> Mode {
     cx.global::<ThemeState>().mode
 }
 
-/// The family names inside the bundled files, which carry their optical size.
+/// The bundled fonts' families. Windows adds the optical size to the name in the file.
+#[cfg(windows)]
 pub const SANS: &str = "DM Sans 9pt 14pt";
+#[cfg(windows)]
 pub const DISPLAY: &str = "Bricolage Grotesque 96pt ExtraBold 14pt";
-pub const MONO: &str = "Consolas";
+#[cfg(not(windows))]
+pub const SANS: &str = "DM Sans 9pt";
+#[cfg(not(windows))]
+pub const DISPLAY: &str = "Bricolage Grotesque 96pt ExtraBold";
+
+static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// The font for code and addresses: the first of these the computer has. Asking for one that
+/// is not there can end the app, when none of gpui's own stand-ins are there either.
+pub fn mono() -> &'static str {
+    MONO.get().copied().unwrap_or(SANS)
+}
+
+/// Once the bundled fonts are in: settles `mono`, and says so if one of ours did not take.
+pub fn find_fonts(cx: &App) {
+    let have = cx.text_system().all_font_names();
+    let has = |name: &str| have.iter().any(|h| h == name);
+    let first = ["Consolas", "Menlo", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Adwaita Mono"].into_iter().find(|n| has(n));
+    let _ = MONO.set(first.unwrap_or(SANS));
+    for ours in [SANS, DISPLAY] {
+        if !has(ours) {
+            log::warn!("the bundled font {ours} is not there by that name");
+        }
+    }
+}
 
 fn to_linear(c: f32) -> f32 {
     if c <= 0.04045 {

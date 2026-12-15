@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-14',
+    title: 'Check for updates and test your servers in the small app',
+    items: [
+      'Settings, About has a Check for updates button, so you don’t have to wait for a new version to turn up.',
+      'Settings, Servers has Test connection next to each server. It says if the server answers and how fast.',
+    ],
+  },
+  {
     id: '2026-12-13-4',
     title: 'NSFW pictures stay blurred in the small app',
     items: [
