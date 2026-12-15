@@ -38,6 +38,9 @@ stage="$out/dmg"
 mkdir -p "$stage"
 cp -R "$app" "$stage/"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname "Nook" -srcfolder "$stage" -ov -format UDZO "$out/Nook-Native-mac.dmg" > /dev/null
+# hdiutil's own guess at the image's size can come out too small, and then it fails with
+# "No space left on device" though the disk has room: give it twice what the app takes.
+size_mb=$(( $(du -sm "$stage" | cut -f1) * 2 + 20 ))
+hdiutil create -volname "Nook" -srcfolder "$stage" -size "${size_mb}m" -ov -format UDZO "$out/Nook-Native-mac.dmg" > /dev/null
 rm -rf "$stage"
 ls -la "$out"

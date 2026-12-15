@@ -77,6 +77,7 @@ jobs:
           # A debug build is some gigabytes: without room for the disk image, hdiutil fails.
           strip -o target/nook target/debug/nook
           rm -rf target/debug
+          df -h .
           installer/mac/bundle.sh 0.0.0 target/nook target/mac 2>&1 | tee ../build.log
       - name: What failed
         if: failure()
