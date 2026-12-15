@@ -17,7 +17,7 @@ use crate::select::{list_mark, plain_piece, shown_words, Area, Piece};
 use crate::format::{only_emoji, preview, Block, Mark, Reader, Rich};
 use crate::theme::{theme, Theme, DISPLAY};
 use crate::outbox::{Download, Pending, Sending};
-use crate::widgets::{avatar, button, clock, day, icon, icon_button, progress, Kind};
+use crate::widgets::{avatar, button, clock, day, icon, icon_button, progress, skip_to_present, Kind};
 
 const QUICK: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 /// Messages closer than this from one person share a head.
@@ -40,6 +40,12 @@ pub struct RowContext {
 }
 
 impl NookApp {
+    /// The newest message here is out of sight: the way back down to it is offered.
+    fn far_from_present(&self) -> bool {
+        let last = self.messages.len().saturating_sub(1);
+        !self.list.is_following_tail() && self.list.item_is_below_viewport(last) != Some(false)
+    }
+
     pub fn render_chat(&mut self, space: &Arc<Space>, channel: &str, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let direct = channel.starts_with('@');
@@ -143,7 +149,12 @@ impl NookApp {
                     .child(div().text_color(t.text_secondary).child(if direct { "Only the two of you can read these." } else { "Nothing here yet: be the first." }))
                     .into_any_element()
             } else {
-                div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(self.select_layer(Area::Chat, cx)).child(rows).into_any_element()
+                div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(self.select_layer(Area::Chat, cx)).child(rows).when(self.far_from_present(), |d| {
+                    d.child(skip_to_present("chat-present", cx).on_click(cx.listener(|this, _, _, cx| {
+                        this.to_present();
+                        cx.notify();
+                    })))
+                }).into_any_element()
             })
             .child({
                 let typing = crate::typing::who(space, channel);

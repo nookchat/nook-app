@@ -51,6 +51,8 @@ pub struct SettingsState {
     /// A look for a newer version, asked for on the About page.
     pub checking_update: bool,
     pub update_found: Option<Found>,
+    /// The rest of how you hear a person, unfolded on their card.
+    pub person_sound_open: bool,
 }
 
 /// A slider being dragged.
@@ -257,12 +259,37 @@ impl NookApp {
         }
     }
 
-    /// How you hear a person: their volume, a mute for you alone, and their equalizer.
+    /// How you hear a person: their volume, and folded under it a mute for you alone and their
+    /// equalizer. What is set in there is said while it is folded.
     pub fn hearing_controls(&self, key: &str, cx: &mut Context<Self>) -> gpui::Div {
         let t = theme(cx);
         let heard = nook_media::people::heard(key);
         let who = key.to_string();
-        div()
+        let open = self.settings.person_sound_open;
+        let same = |preset: &[f32; 5]| heard.eq.iter().zip(preset.iter()).all(|(a, b)| (a - b).abs() < 0.05);
+        let set = if heard.eq.iter().all(|g| g.abs() < 0.05) { "" } else { PRESETS.iter().find(|(_, p)| same(p)).map(|(name, _)| *name).unwrap_or("Custom") };
+        let more = div()
+            .id("person-sound-more")
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(32.))
+            .mx(px(-8.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(t.surface_2))
+            .text_size(px(13.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(t.text_secondary)
+            .child(icon(if open { "chevron-down" } else { "chevron-right" }, 14., t.text_muted))
+            .child(div().flex_1().child("Mute and equalizer"))
+            .when(!open, |d| d.child(div().text_size(px(12.5)).font_weight(FontWeight::NORMAL).text_color(t.text_muted).child(set)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings.person_sound_open = !this.settings.person_sound_open;
+                cx.notify();
+            }));
+        let controls = div()
             .flex()
             .flex_col()
             .gap(px(10.))
@@ -274,9 +301,14 @@ impl NookApp {
                     .flex()
                     .justify_between()
                     .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_secondary).child("Volume"))
-                    .child(div().text_size(px(12.5)).text_color(t.text_muted).child(format!("{}%", (heard.volume * 100.0).round()))),
+                    .child(div().text_size(px(12.5)).text_color(t.text_muted).child(if heard.muted { "Muted for you".to_string() } else { format!("{}%", (heard.volume * 100.0).round()) })),
             )
             .child(self.slider("person-vol", heard.volume / nook_media::people::LOUDEST, None, heard.muted, cx))
+            .child(more);
+        if !open {
+            return controls;
+        }
+        controls
             .child(switch_row("person-mute", "Mute for me", "Only you stop hearing them", heard.muted, cx).on_click(cx.listener(move |_, _, _, cx| {
                 nook_media::people::set_muted(&who, !nook_media::people::heard(&who).muted);
                 cx.notify();

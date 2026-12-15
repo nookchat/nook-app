@@ -38,6 +38,7 @@ impl NookApp {
                 }
                 _ => {}
             }
+            self.thread_drawn = Default::default();
             self.side = Some(side);
         }
         cx.notify();
@@ -60,6 +61,8 @@ impl NookApp {
     pub fn take_jump(&mut self) {
         if let Some(id) = self.jump.take() {
             if let Some(i) = self.by_id.get(&id) {
+                // Away from the newest, or the list would go straight back to it.
+                self.list.pause_following_tail();
                 self.list.scroll_to_reveal_item(*i);
             }
         }
@@ -262,6 +265,16 @@ impl NookApp {
             (first, chat.log.thread(root))
         };
         self.select_order(first.iter().chain(replies.iter().filter(|m| m.id != root)).map(|m| format!("{}{}", crate::select::SIDE, m.id)));
+        // A thread opens at its newest reply, and stays there as more come in, unless somebody is
+        // reading further up.
+        let place = self.scroll("side-thread");
+        let below = place.max_offset().y + place.offset().y;
+        let to_newest = self.thread_drawn.0 != root || (self.thread_drawn.1 != replies.len() && below < px(24.));
+        if to_newest {
+            place.scroll_to_bottom();
+        }
+        self.thread_drawn = (root.to_string(), replies.len());
+        let far = !to_newest && below > place.bounds().size.height.max(px(200.));
         let focused = self.thread_composer.read(cx).focus_handle_ref().is_focused(window);
         let (names, auth) = {
             let chat = space.chat.lock();
@@ -282,7 +295,14 @@ impl NookApp {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(self.select_layer(crate::select::Area::Side, cx)).child(list))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(self.select_layer(crate::select::Area::Side, cx)).child(list).when(far, |d| {
+                d.child(crate::widgets::skip_to_present("thread-present", cx).on_click(cx.listener(|this, _, _, cx| {
+                    // Set at once, and not as it is next drawn: the button goes by where the list is.
+                    let place = this.scroll("side-thread");
+                    place.set_offset(gpui::point(place.offset().x, -place.max_offset().y));
+                    cx.notify();
+                })))
+            }))
             .child(div().p(px(12.)).child(crate::widgets::field_frame(focused, cx).child(div().relative().flex_1().py(px(6.)).child(self.thread_composer.clone()).children(suggest))))
             .into_any_element()
     }
