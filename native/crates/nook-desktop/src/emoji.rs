@@ -5,7 +5,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString, W
 
 use crate::app::NookApp;
 use crate::emoji_data::GROUPS;
-use crate::theme::theme;
+use crate::theme::{theme, SANS};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EmojiFor {
@@ -87,7 +87,7 @@ impl NookApp {
                     .cursor_pointer()
                     .when(on, |d| d.bg(t.accent_soft))
                     .hover(move |s| s.bg(t.hover()))
-                    .tooltip(gpui_tooltip(label))
+                    .tooltip(gpui_tooltip(*label))
                     .child(*tab)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.emoji_group = i;
@@ -141,16 +141,18 @@ impl NookApp {
     }
 }
 
-pub fn gpui_tooltip(label: &'static str) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
-    move |_, cx| cx.new(|_| Tip(label)).into()
+/// The small label over something while the pointer rests on it.
+pub fn gpui_tooltip(label: impl Into<SharedString>) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView {
+    let label = label.into();
+    move |_, cx| cx.new(|_| Tip(label.clone())).into()
 }
 
-struct Tip(&'static str);
+struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        div().px(px(8.)).py(px(4.)).rounded(px(6.)).bg(t.brand).text_color(t.on_brand).text_size(px(12.)).child(self.0)
+        div().px(px(8.)).py(px(4.)).rounded(px(6.)).bg(t.brand).text_color(t.on_brand).font_family(SANS).text_size(px(12.)).line_height(px(16.)).max_w(px(280.)).child(self.0.clone())
     }
 }
 

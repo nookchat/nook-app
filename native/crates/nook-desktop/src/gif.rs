@@ -204,6 +204,7 @@ impl NookApp {
                                 .justify_center()
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(t.hover()))
+                                .tooltip(crate::emoji::gpui_tooltip("Close"))
                                 .child(icon("close", 14., t.text_secondary))
                                 .on_click(cx.listener(|this, _, _, cx| this.close_gifs(cx))),
                         ),
@@ -257,6 +258,7 @@ impl NookApp {
                     .bg(gpui::black().opacity(0.55))
                     .opacity(if starred { 1.0 } else { 0.0 })
                     .group_hover(group, |s| s.opacity(1.0))
+                    .tooltip(crate::emoji::gpui_tooltip(if starred { "Take out of favourites" } else { "Add to favourites" }))
                     .child(icon("star", 15., if starred { gpui::rgb(0xF5C542).into() } else { gpui::white() }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();

@@ -12,6 +12,7 @@ use nook_core::space::Space;
 use nook_core::words::known_names;
 
 use crate::app::{Dialog, NookApp};
+use crate::emoji::gpui_tooltip;
 use crate::select::{list_mark, plain_piece, shown_words, Area, Piece};
 use crate::format::{only_emoji, preview, Block, Mark, Reader, Rich};
 use crate::theme::{theme, Theme, DISPLAY, MONO};
@@ -117,13 +118,13 @@ impl NookApp {
                     )
                     .when_some(channel.strip_prefix('@').filter(|k| space.call().is_none_or(|c| c.with != *k)), |d, key| {
                         let (space, key) = (space.clone(), key.to_string());
-                        d.child(head_button("head-call", "phone", cx).on_click(cx.listener(move |this, _, _, cx| this.start_call(space.clone(), key.clone(), cx))))
+                        d.child(head_button("head-call", "phone", cx).tooltip(gpui_tooltip("Call")).on_click(cx.listener(move |this, _, _, cx| this.start_call(space.clone(), key.clone(), cx))))
                     })
-                    .child(head_button("head-search", "search", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Search, window, cx))))
-                    .when(!direct, |d| d.child(head_button("head-threads", "thread", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Threads, window, cx)))))
-                    .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Pins, window, cx)))))
+                    .child(head_button("head-search", "search", cx).tooltip(gpui_tooltip("Search")).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Search, window, cx))))
+                    .when(!direct, |d| d.child(head_button("head-threads", "thread", cx).tooltip(gpui_tooltip("Threads")).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Threads, window, cx)))))
+                    .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).tooltip(gpui_tooltip("Pinned messages")).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Pins, window, cx)))))
                     .when(!direct, |d| {
-                        d.child(head_button("members-toggle", "people", cx).when(self.show_members && self.side.is_none(), |d| d.bg(t.accent_soft)).on_click(cx.listener(|this, _, _, cx| {
+                        d.child(head_button("members-toggle", "people", cx).tooltip(gpui_tooltip(if self.show_members && self.side.is_none() { "Hide people" } else { "Show people" })).when(self.show_members && self.side.is_none(), |d| d.bg(t.accent_soft)).on_click(cx.listener(|this, _, _, cx| {
                             this.show_members = this.side.take().is_some() || !this.show_members;
                             cx.notify();
                         })))
@@ -146,13 +147,18 @@ impl NookApp {
             })
             .child({
                 let typing = crate::typing::who(space, channel);
-                div()
-                    .flex_none()
-                    .h(px(20.))
-                    .px(px(24.))
-                    .text_size(px(12.5))
-                    .text_color(t.text_muted)
-                    .when(!typing.is_empty(), |d| d.child(format!("{}…", crate::typing::words(&typing))))
+                // In the messages' column, level with the left of their faces.
+                div().flex_none().w_full().flex().justify_center().child(
+                    div()
+                        .w_full()
+                        .max_w(px(960.))
+                        .h(px(20.))
+                        .px(px(16.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(t.text_muted)
+                        .when(!typing.is_empty(), |d| d.child(format!("{}…", crate::typing::words(&typing)))),
+                )
             })
             .child(self.render_composer(&row, composer_focused, may_talk, cx))
     }
@@ -177,7 +183,7 @@ impl NookApp {
                     .child(div().flex_none().child("Replying to"))
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(t.name_colour(&m.author)).child(m.name.clone()))
                     .child(div().flex_1().min_w_0().truncate().child(rich_text(SharedString::from(format!("reply-{}", m.id)), &p, &t, &Default::default(), "")))
-                    .child(icon_button("cancel-reply", "close", 14., cx).on_click(cx.listener(|this, _, _, cx| {
+                    .child(icon_button("cancel-reply", "close", 14., cx).tooltip(gpui_tooltip("Cancel the reply")).on_click(cx.listener(|this, _, _, cx| {
                         this.reply = None;
                         cx.notify();
                     })))
@@ -201,7 +207,7 @@ impl NookApp {
             None
         };
         let typed = !self.composer.read(cx).text().trim().is_empty();
-        let tool = |id: &'static str, name: &'static str, size: f32| {
+        let tool = |id: &'static str, name: &'static str, size: f32, label: &'static str| {
             div()
                 .id(id)
                 .flex_none()
@@ -212,6 +218,7 @@ impl NookApp {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.surface_2))
+                .tooltip(gpui_tooltip(label))
                 .child(icon(name, size, t.text_muted))
         };
         div().flex_none().w_full().flex().justify_center().px(px(16.)).pb(px(16.)).child(
@@ -238,9 +245,9 @@ impl NookApp {
                         .pr(px(6.))
                         .py(px(4.))
                         .when(!may_talk, |d| d.opacity(0.5))
-                        .child(tool("attach", "paperclip", 20.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
-                        .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.open_clips(cx))))
-                        .when(!direct_here, |d| d.child(tool("poll", "poll", 20.).on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
+                        .child(tool("attach", "paperclip", 20., "Attach files").on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
+                        .child(tool("clip", "clapper", 20., "Share a clip from your recordings").on_click(cx.listener(|this, _, _, cx| this.open_clips(cx))))
+                        .when(!direct_here, |d| d.child(tool("poll", "poll", 20., "Make a poll").on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
                         // A narrow chat puts the buttons on the right under what you type.
                         .child(div().relative().flex_1().min_w(px(110.)).py(px(11.)).px(px(4.)).child(self.composer.clone()).children(suggest))
                         .child(div().ml_auto().flex_none().flex().items_end().gap(px(2.)).child(
@@ -257,10 +264,11 @@ impl NookApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_muted)
                                 .hover(move |s| s.bg(t.surface_2))
+                                .tooltip(gpui_tooltip("Find a GIF"))
                                 .child("GIF")
                                 .on_click(cx.listener(|this, _, window, cx| this.toggle_gifs(window, cx))),
                         )
-                        .child(tool("emoji", "smile", 21.).on_click(cx.listener(|this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::Composer, window, cx))))
+                        .child(tool("emoji", "smile", 21., "Emoji").on_click(cx.listener(|this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::Composer, window, cx))))
                         .child(if typed || !self.outbox.is_empty() {
                             div()
                                 .id("send")
@@ -272,13 +280,14 @@ impl NookApp {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
+                                .tooltip(gpui_tooltip("Send"))
                                 .child(icon("send", 19., t.on_accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.composer.update(cx, |_, cx| cx.emit(crate::widgets::input::InputEvent::Submit));
                                 }))
                                 .into_any_element()
                         } else {
-                            tool("mic", "mic", 20.).on_click(cx.listener(|this, _, _, cx| this.start_voice_note(cx))).into_any_element()
+                            tool("mic", "mic", 20., "Record a voice message").on_click(cx.listener(|this, _, _, cx| this.start_voice_note(cx))).into_any_element()
                         }))
                         .into_any_element()
                 }),
@@ -418,6 +427,7 @@ impl NookApp {
                     Some(Download::Going(_)) => {
                         let id = file.id.clone();
                         icon_button(SharedString::from(format!("stop-{id}")), "close", 14., cx)
+                            .tooltip(gpui_tooltip("Stop the download"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.stop_download(&id, cx);
@@ -450,6 +460,7 @@ impl NookApp {
                         .child(icon("file", 20., t.text_muted))
                         .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().font_weight(FontWeight::MEDIUM).child(file.name.clone())).child(div().text_size(px(12.)).line_height(px(16.)).truncate().text_color(colour).child(about)))
                         .child(div().flex_none().size(px(28.)).flex().items_center().justify_center().child(end))
+                        .when(state.is_none(), |d| d.tooltip(gpui_tooltip("Download")))
                         .when(going, |d| d.child(div().absolute().left_0().right_0().bottom_0().child(progress(along.map(|a| a.part()).unwrap_or(0.), t.accent, t.surface_2))))
                         .on_click(cx.listener(move |this, _, _, cx| this.download_clicked(&server, &room, &f, cx))),
                 );
@@ -488,6 +499,7 @@ impl NookApp {
                         .bg(if on { t.accent_soft } else { t.surface_1 })
                         .cursor_pointer()
                         .text_size(px(14.))
+                        .tooltip(gpui_tooltip(format!("{emoji} {} reacted", who_reacted(who, row))))
                         .child(div().text_size(px(18.)).line_height(px(20.)).child(emoji.clone()))
                         .child(div().font_weight(FontWeight::MEDIUM).text_color(t.text_primary).child(who.len().to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| this.react(&target, &e, !on, cx))),
@@ -507,6 +519,7 @@ impl NookApp {
                     .border_color(t.border)
                     .bg(t.surface_1)
                     .cursor_pointer()
+                    .tooltip(gpui_tooltip("React to this message"))
                     .child(icon("plus", 16., t.text_muted))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.picker_for = Some(add_for.clone());
@@ -633,20 +646,20 @@ impl NookApp {
                 );
             }
             let more = id.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("more-{id}")), "plus", 14., cx).on_click(cx.listener(move |this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::React(more.clone()), window, cx))));
-            return bar.child(icon_button(SharedString::from(format!("unpick-{id}")), "close", 14., cx).on_click(cx.listener(|this, _, _, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("more-{id}")), "plus", 14., cx).tooltip(gpui_tooltip("More emoji")).on_click(cx.listener(move |this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::React(more.clone()), window, cx))));
+            return bar.child(icon_button(SharedString::from(format!("unpick-{id}")), "close", 14., cx).tooltip(gpui_tooltip("Cancel")).on_click(cx.listener(|this, _, _, cx| {
                 this.picker_for = None;
                 cx.notify();
             })));
         }
         let react_id = id.clone();
-        bar = bar.child(icon_button(SharedString::from(format!("t-react-{id}")), "smile", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+        bar = bar.child(icon_button(SharedString::from(format!("t-react-{id}")), "smile", 16., cx).tooltip(gpui_tooltip("React")).on_click(cx.listener(move |this, _, _, cx| {
             this.picker_for = Some(react_id.clone());
             cx.notify();
         })));
         if !row.direct {
             let target = m.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-reply-{id}")), "reply", 16., cx).on_click(cx.listener(move |this, _, window, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-reply-{id}")), "reply", 16., cx).tooltip(gpui_tooltip("Reply")).on_click(cx.listener(move |this, _, window, cx| {
                 this.reply = Some(target.clone());
                 this.editing = None;
                 crate::widgets::input::focus(&this.composer, window, cx);
@@ -655,21 +668,21 @@ impl NookApp {
         }
         if !row.direct && !m.in_thread {
             let root = id.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-thread-{id}")), "thread", 16., cx).on_click(cx.listener(move |this, _, window, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-thread-{id}")), "thread", 16., cx).tooltip(gpui_tooltip("Reply in a thread")).on_click(cx.listener(move |this, _, window, cx| {
                 this.side = None;
                 this.open_side(crate::side::Side::Thread(root.clone()), window, cx);
             })));
         }
         if mine && m.poll.is_none() {
             let target = m.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-edit-{id}")), "edit", 16., cx).on_click(cx.listener(move |this, _, window, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-edit-{id}")), "edit", 16., cx).tooltip(gpui_tooltip("Edit")).on_click(cx.listener(move |this, _, window, cx| {
                 this.start_edit(&target, cx);
                 crate::widgets::input::focus(&this.composer, window, cx);
             })));
         }
         if row.may_pin && !row.direct {
             let (target, on) = (id.clone(), !m.pinned);
-            bar = bar.child(icon_button(SharedString::from(format!("t-pin-{id}")), "pin", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-pin-{id}")), "pin", 16., cx).tooltip(gpui_tooltip(if on { "Pin" } else { "Unpin" })).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(space) = this.space() {
                     space.write(|c| c.pin(&target, on));
                 }
@@ -677,13 +690,13 @@ impl NookApp {
             })));
         }
         let text = m.text.clone();
-        bar = bar.child(icon_button(SharedString::from(format!("t-copy-{id}")), "copy", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+        bar = bar.child(icon_button(SharedString::from(format!("t-copy-{id}")), "copy", 16., cx).tooltip(gpui_tooltip("Copy text")).on_click(cx.listener(move |this, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             this.say("Copied.", cx);
         })));
         if mine || row.may_delete {
             let target = id.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-del-{id}")), "trash", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-del-{id}")), "trash", 16., cx).tooltip(gpui_tooltip("Delete")).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(space) = this.space() {
                     space.write(|c| c.retract(&target));
                 }
@@ -722,7 +735,7 @@ impl NookApp {
                             .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(f.name.clone()))
                             .child(div().text_size(px(12.)).text_color(t.text_muted).child(crate::outbox::size_label(f.bytes.len()))),
                     )
-                    .child(div().absolute().top(px(4.)).right(px(4.)).child(icon_button(SharedString::from(format!("unsend-{id}")), "close", 12., cx).on_click(cx.listener(move |this, _, _, cx| this.drop_pending(id, cx))))),
+                    .child(div().absolute().top(px(4.)).right(px(4.)).child(icon_button(SharedString::from(format!("unsend-{id}")), "close", 12., cx).tooltip(gpui_tooltip("Take this file out")).on_click(cx.listener(move |this, _, _, cx| this.drop_pending(id, cx))))),
             );
         }
         let quiet = |words: String| div().flex().items_center().px(px(10.)).text_size(px(13.)).text_color(t.text_muted).child(words);
@@ -1465,6 +1478,30 @@ fn head_button(id: &'static str, name: &'static str, cx: &App) -> gpui::Stateful
         .child(icon(name, 20., t.text_secondary))
 }
 
+/// A label of who reacted names this many, then how many more.
+const REACTED_NAMES_MAX: usize = 12;
+
+/// The names of who reacted, you first, as "You, Ada and Grace".
+fn who_reacted<'a>(who: impl IntoIterator<Item = &'a String>, row: &RowContext) -> String {
+    let (me, others): (Vec<&String>, Vec<&String>) = who.into_iter().partition(|k| **k == row.me);
+    let mut names: Vec<String> = me.iter().map(|_| "You".to_string()).collect();
+    names.extend(others.into_iter().map(|key| row.names.iter().find(|(k, _)| k == key).map(|(_, n)| n.clone()).unwrap_or_else(|| key.chars().take(8).collect())));
+    listed(names)
+}
+
+fn listed(mut names: Vec<String>) -> String {
+    if names.len() > REACTED_NAMES_MAX {
+        let more = names.len() - REACTED_NAMES_MAX;
+        names.truncate(REACTED_NAMES_MAX);
+        names.push(format!("{more} more"));
+    }
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((only, _)) => only.clone(),
+        None => String::new(),
+    }
+}
+
 /// The first web address in some text.
 fn first_link(text: &str) -> Option<String> {
     nook_core::pictures::links(text).into_iter().map(|(a, b)| text[a..b].to_string()).find(|l| l.starts_with("https://") || l.starts_with("http://"))
@@ -1628,6 +1665,15 @@ fn f_is_voice(f: &nook_core::clean::Attachment) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_read_as_a_list() {
+        let some = |n: usize| (0..n).map(|i| format!("P{i}")).collect::<Vec<_>>();
+        assert_eq!(listed(some(1)), "P0");
+        assert_eq!(listed(some(2)), "P0 and P1");
+        assert_eq!(listed(some(3)), "P0, P1 and P2");
+        assert!(listed(some(15)).ends_with("P11 and 3 more"));
+    }
 
     #[test]
     fn room_round_the_names() {

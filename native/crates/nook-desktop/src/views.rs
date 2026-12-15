@@ -1043,7 +1043,7 @@ impl NookApp {
             .child(
                 div().flex().items_center().justify_between().h(px(60.)).flex_none().px(px(14.))
                     .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).child("People"))
-                    .child(icon_button("close-people", "close", 16., cx).on_click(cx.listener(|this, _, _, cx| {
+                    .child(icon_button("close-people", "close", 16., cx).tooltip(crate::emoji::gpui_tooltip("Hide people")).on_click(cx.listener(|this, _, _, cx| {
                         this.show_members = false;
                         cx.notify();
                     }))),

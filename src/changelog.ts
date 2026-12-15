@@ -17,6 +17,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-15',
+    title: 'See who reacted in the small app',
+    items: [
+      'Rest the pointer on a reaction to see who left it.',
+      'The buttons in a chat say what they do when you point at them.',
+    ],
+  },
+  {
     id: '2026-12-14-4',
     title: 'Adding a device is much easier',
     items: [
