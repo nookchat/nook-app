@@ -113,7 +113,7 @@ impl NookApp {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(div().p(px(12.)).rounded(px(10.)).bg(t.surface_2).font_family("Consolas").text_size(px(12.5)).line_height(px(18.)).text_color(t.text_secondary).child(text))
+                .child(div().p(px(12.)).rounded(px(10.)).bg(t.surface_2).font_family(crate::theme::mono()).text_size(px(12.5)).line_height(px(18.)).text_color(t.text_secondary).child(text))
                 .child(div().flex().child(button(id, "Copy", Kind::Secondary, cx).on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     this.say("Copied.", cx);

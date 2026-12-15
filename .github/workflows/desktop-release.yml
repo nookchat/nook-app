@@ -1,8 +1,9 @@
 # Builds the desktop app on macOS, Windows and Linux, each on its own system,
-# and the native app (native/) for Windows and macOS, and publishes a GitHub release
+# and the native app (native/) for the same three, and publishes a GitHub release
 # that the desktop apps update from. The native app comes as Nook-Native-Setup.exe and
 # Nook-Native-x64.exe (the exe it updates itself from) on Windows, and as
-# Nook-Native-mac.dmg and Nook-Native-mac.zip (what it updates itself from) on a Mac:
+# Nook-Native-mac.dmg and Nook-Native-mac.zip (what it updates itself from) on a Mac, and as
+# Nook-Native-linux-x64.AppImage on Linux:
 # names without the version, so releases/latest/download/... always links the newest.
 #
 # To release: raise "version" in package.json, desktop/package.json and
@@ -226,9 +227,46 @@ jobs:
             native/out/Nook-Native-mac.dmg
           if-no-files-found: error
 
+  native-linux:
+    needs: prepare
+    # The oldest Ubuntu there is: an AppImage runs on that system's age and newer.
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: The native version is the release's
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::native/Cargo.toml says $version, but the release is $TAG."
+            exit 1
+          fi
+      - name: What it is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libasound2-dev libfontconfig-dev libwayland-dev libxcb1-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev
+          rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: cargo build --release --locked -p nook-desktop
+      - name: AppImage
+        run: installer/linux/bundle.sh target/release/nook out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nook-native-linux
+          path: native/out/Nook-Native-linux-x64.AppImage
+          if-no-files-found: error
+
   publish:
-    needs: [prepare, build, build-mac, native, native-mac]
-    # A Mac build that fails leaves the Mac apps on the last version; it does not hold back the rest.
+    needs: [prepare, build, build-mac, native, native-mac, native-linux]
+    # A Mac build, or a Linux build of the native app, that fails leaves that one on the last
+    # version; it does not hold back the rest.
     if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && needs.build.result == 'success' && needs.native.result == 'success' }}
     runs-on: ubuntu-latest
     # The one job that writes the release. It runs no build tools: only the builds, as made.

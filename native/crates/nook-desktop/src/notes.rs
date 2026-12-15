@@ -10,7 +10,7 @@ use nook_core::space::Space;
 
 use crate::app::NookApp;
 use crate::format::Reader;
-use crate::theme::{theme, MONO};
+use crate::theme::{mono, theme};
 use crate::widgets::icon;
 
 /// A pause this long in the typing sends what was written.
@@ -277,7 +277,7 @@ impl NookApp {
                             .bg(if focused { t.surface_1 } else { t.surface_0 })
                             .px(px(20.))
                             .py(px(16.))
-                            .font_family(MONO)
+                            .font_family(mono())
                             .text_size(px(14.))
                             .line_height(px(22.))
                             .cursor_text()

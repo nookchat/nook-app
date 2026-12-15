@@ -113,7 +113,7 @@ fn qr(text: &str) -> Option<AnyElement> {
 }
 
 fn big(text: String, at: f32, t: &Theme) -> gpui::Div {
-    div().font_family(theme::MONO).font_weight(FontWeight::BOLD).text_size(px(at)).line_height(px(at * 1.3)).text_color(t.accent_text).child(text)
+    div().font_family(theme::mono()).font_weight(FontWeight::BOLD).text_size(px(at)).line_height(px(at * 1.3)).text_color(t.accent_text).child(text)
 }
 
 fn warn(words: &'static str, t: &Theme) -> impl IntoElement {

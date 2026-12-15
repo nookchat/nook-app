@@ -266,7 +266,19 @@ pub fn show(title: String, words: String, target: Option<Target>) {
             log::warn!("notify: {err}");
         }
     });
-    #[cfg(not(any(windows, target_os = "macos")))]
+    // Linux desktops come with notify-send: no click back to Nook here either.
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(move || {
+        let _ = target;
+        let words: String = words.chars().take(240).collect();
+        // After the two dashes nothing reads as an option. Some desktops read the words as
+        // markup, so what would start a tag or an entity is written out.
+        let words = words.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+        if let Err(err) = std::process::Command::new("notify-send").args(["-a", "Nook", "-i", "app.nook.native", "--", &title, &words]).output() {
+            log::warn!("notify: {err}");
+        }
+    });
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = (title, words, target);
 }
 

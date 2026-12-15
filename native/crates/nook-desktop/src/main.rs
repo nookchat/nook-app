@@ -91,6 +91,7 @@ fn load_fonts(cx: &App) {
     if let Err(e) = cx.text_system().add_fonts(fonts) {
         log::warn!("fonts: {e:#}");
     }
+    theme::find_fonts(cx);
 }
 
 fn main() {
@@ -121,6 +122,11 @@ fn main() {
                     traffic_light_position: Some(gpui::point(px(12.), px(10.))),
                 }),
                 window_min_size: Some(size(px(720.), px(480.))),
+                // On Linux the app draws its own title bar and edges, as it does on Windows.
+                #[cfg(target_os = "linux")]
+                window_decorations: Some(gpui::WindowDecorations::Client),
+                #[cfg(target_os = "linux")]
+                app_id: Some("app.nook.native".into()),
                 ..Default::default()
             },
             |window, cx| {

@@ -1758,7 +1758,12 @@ impl Render for NookApp {
                 div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(
                     div().px(px(16.)).py(px(10.)).rounded(px(12.)).bg(t.brand).text_color(t.on_brand).text_size(px(14.)).shadow_lg().child(SharedString::from(text)),
                 )
-            })),
+            }))
+            .map(|d| {
+                #[cfg(target_os = "linux")]
+                let d = d.children(crate::views::window_edges(window));
+                d
+            }),
             )
     }
 }

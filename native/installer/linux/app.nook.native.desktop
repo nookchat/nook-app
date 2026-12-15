@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nook
+Comment=Chat, voice and screens with your friends
+Exec=nook
+Icon=app.nook.native
+Categories=Network;InstantMessaging;
+StartupWMClass=app.nook.native
+Terminal=false
