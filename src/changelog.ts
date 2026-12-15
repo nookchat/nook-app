@@ -18,8 +18,11 @@ export interface ChangelogEntry {
 export const CHANGELOG: ChangelogEntry[] = [
   {
     id: '2026-12-15-2',
-    title: 'Type emoji by name in the small app',
-    items: ['Type a colon and a word, like :laugh, and pick from the emoji that fit. Finish it with another colon to put it straight in.'],
+    title: 'Type emoji by name, and the small app on Linux',
+    items: [
+      'In the small app, type a colon and a word, like :laugh, and pick from the emoji that fit. Finish it with another colon to put it straight in.',
+      'The small app runs on Linux now. Get it from the releases page, and it keeps itself up to date.',
+    ],
   },
   {
     id: '2026-12-15',
