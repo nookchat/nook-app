@@ -1,15 +1,17 @@
-import { CHANGELOG } from '../changelog'
 import { checkForUpdate } from '../net/updates'
 import { desktopDownload } from './desktop-offer'
 import { h } from './dom'
 import { icon } from './icons'
 import { actionRow, card, note, toggle } from './settings-shell'
+import { newestChanges, showAllChanges } from './whats-new'
 
 const RELEASES = 'https://github.com/nookchat/nook-app/releases'
 const HOW_IT_WORKS = './how-it-works.html'
 const TERMS = './terms.html'
 const PRIVACY = './privacy.html'
 const CHECK_WAIT_MS = 15_000
+/** Updates to read on the page. The rest are behind a button. */
+const CHANGES_SHOWN = 5
 
 type DesktopCheck = { state: 'newest' | 'available' | 'downloading' | 'ready' | 'failed' | 'dev'; version?: string }
 
@@ -28,7 +30,9 @@ function late<T>(value: T): Promise<T> {
   return new Promise((done) => window.setTimeout(() => done(value), CHECK_WAIT_MS))
 }
 
+/** An e after it is the Electron app, as the small app puts an n after its own. */
 function versionLine(version: string, commit: string): string {
+  if (desktop()) version += 'e'
   return commit ? `${version} (${commit})` : version
 }
 
@@ -62,7 +66,7 @@ export function aboutSettings(): HTMLElement {
   const shell = desktop()
   if (shell) {
     const shellVersion = h('span', { text: '…' })
-    void shell.version?.().then((v) => (shellVersion.textContent = v))
+    void shell.version?.().then((v) => (shellVersion.textContent = `${v}e`))
     const shellSaid = note('')
     const restart = h('button', { class: 'primary hidden', text: 'Restart to update' })
     restart.addEventListener('click', () => shell.installUpdate?.())
@@ -114,10 +118,8 @@ export function aboutSettings(): HTMLElement {
   const offer = shell ? null : desktopDownload()
   if (offer) cards.push(card('Desktop app', note(offer.words), h('div', { class: 'row wrap' }, [offer.button])))
 
-  const changes = h('button', { text: 'See what’s new' })
-  changes.addEventListener('click', () => void import('./whats-new').then(({ showAllChanges }) => showAllChanges()))
-  const newest = CHANGELOG[0]
-  cards.push(card('What’s new', actionRow(newest?.title ?? 'What changed', 'What came with each update', changes)))
+  const changes = h('button', { text: 'See every update', on: { click: showAllChanges } })
+  cards.push(card('What’s new', newestChanges(CHANGES_SHOWN), h('div', { class: 'row wrap' }, [changes])))
 
   const releases = h('a', { class: 'button-link' }, [icon('link', 15), 'Releases on GitHub'])
   releases.href = RELEASES

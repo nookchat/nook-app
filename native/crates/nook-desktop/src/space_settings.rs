@@ -1,5 +1,5 @@
 //! The space's settings and each channel's, as the other apps have them: its name and picture,
-//! its channels and their rules, its members and levels, who was removed, webhooks, and clearing
+//! its channels and their rules, its members and levels, webhooks, and clearing
 //! or deleting it. Each tab shows only to a level that may use it.
 
 use std::sync::Arc;
@@ -51,9 +51,6 @@ fn tabs(space: &Space) -> Vec<(&'static str, &'static str, &'static str)> {
     }
     if chat.can("soundboard") {
         out.push(("soundboard", "Soundboard", "music"));
-    }
-    if chat.can("remove") {
-        out.push(("removed", "Removed people", "shield"));
     }
     if chat.can("webhooks") {
         out.push(("webhooks", "Webhooks", "link"));
@@ -299,7 +296,6 @@ impl NookApp {
             ("quality", _) => self.quality_page(&space, cx),
             ("soundboard", _) => self.soundboard_page(&space, cx),
             ("levels", _) => self.levels_page(&space, window, cx),
-            ("removed", _) => self.removed_page(&space, cx),
             ("webhooks", _) => self.webhooks_page(&space, window, cx),
             _ => self.danger_page(&space, cx),
         };
@@ -452,8 +448,9 @@ impl NookApp {
     fn quality_page(&mut self, space: &Arc<Space>, cx: &mut Context<Self>) -> AnyElement {
         let now = space.chat.lock().log.quality();
         let voice = [
-            (0, "Best", "128 kbps. As good as Nook goes."),
-            (96, "High", "96 kbps. Hard to tell from the best."),
+            (256, "Highest", "256 kbps. The most there is for a voice. Takes twice the upload, for each person in the call. Older apps stay at 128."),
+            (0, "Very high", "128 kbps. Full, clear voices. What a new space starts with."),
+            (96, "High", "96 kbps. Hard to tell from 128."),
             (64, "Good", "64 kbps. Clear voices, for half the data."),
             (32, "Light", "32 kbps. For slow connections. Plain, but easy to follow."),
         ];
@@ -725,9 +722,15 @@ impl NookApp {
                 .py(px(4.))
                 .child(avatar(&key, &name, &picture, 28., cx))
                 .child(div().flex_1().min_w_0().truncate().text_color(colour).child(if you { format!("{name} (you)") } else { name.clone() }));
-            if may_remove {
+            // Every row has the same columns, so the buttons and levels stand under one another.
+            const REMOVE_W: f32 = 84.;
+            const BAN_W: f32 = 64.;
+            const LEVEL_W: f32 = 132.;
+            if !may_remove {
+                row = row.child(div().flex_none().w(px(REMOVE_W + 10. + BAN_W)));
+            } else {
                 row = row
-                    .child(button(SharedString::from(format!("kick-{key}")), if asking_remove { "Sure?" } else { "Remove" }, Kind::Ghost, cx).h(px(30.)).text_color(t.danger).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(button(SharedString::from(format!("kick-{key}")), if asking_remove { "Sure?" } else { "Remove" }, Kind::Ghost, cx).w(px(REMOVE_W)).px(px(4.)).h(px(30.)).text_color(t.danger).on_click(cx.listener(move |this, _, _, cx| {
                         if this.sure(&format!("kick-{k1}"), cx) {
                             if let Some(space) = this.settings_space() {
                                 space.write(|c| c.set_role(&k1, "kicked", false));
@@ -735,7 +738,7 @@ impl NookApp {
                             cx.notify();
                         }
                     })))
-                    .child(button(SharedString::from(format!("ban-{key}")), if asking_ban { "Sure?" } else { "Ban" }, Kind::Ghost, cx).h(px(30.)).text_color(t.danger).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(button(SharedString::from(format!("ban-{key}")), if asking_ban { "Sure?" } else { "Ban" }, Kind::Ghost, cx).w(px(BAN_W)).px(px(4.)).h(px(30.)).text_color(t.danger).on_click(cx.listener(move |this, _, _, cx| {
                         if this.sure(&format!("ban-{k2}"), cx) {
                             if let Some(space) = this.settings_space() {
                                 space.write(|c| c.set_role(&k2, "kicked", true));
@@ -748,8 +751,10 @@ impl NookApp {
             row = row.child(
                 div()
                     .id(SharedString::from(format!("level-{key}")))
+                    .flex_none()
+                    .w(px(LEVEL_W))
+                    .h(px(30.))
                     .px(px(10.))
-                    .py(px(4.))
                     .rounded(px(8.))
                     .border_1()
                     .border_color(t.border)
@@ -757,7 +762,7 @@ impl NookApp {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(level.name.clone())
+                    .child(div().flex_1().min_w_0().truncate().child(level.name.clone()))
                     .when(pickable, |d| {
                         d.cursor_pointer().child(icon("chevron-down", 13., t.text_muted)).on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(s) = this.space_settings.as_mut() {
@@ -969,43 +974,6 @@ impl NookApp {
             );
         }
         box_.into_any_element()
-    }
-
-    // ---- Removed people ----
-
-    fn removed_page(&mut self, space: &Arc<Space>, cx: &mut Context<Self>) -> AnyElement {
-        let (auth, names, closed) = {
-            let chat = space.chat.lock();
-            (chat.log.authority(), chat.log.names(), chat.is_closed())
-        };
-        let _ = closed;
-        let mut gone: Vec<(String, String, bool)> = auth.kicked_at.keys().filter(|k| auth.is_kicked(k)).map(|k| (k.clone(), names.get(k).cloned().unwrap_or_else(|| k.chars().take(8).collect()), auth.is_banned(k))).collect();
-        gone.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-        let mut section = self
-            .section("Removed people", cx)
-            .child(note("Remove: everything they write after it is ignored, and the space gets a new key. Ban: the same, and the old invite links stop letting new people in.", cx));
-        if gone.is_empty() {
-            section = section.child(note("Nobody is removed from this space.", cx));
-        }
-        for (key, name, banned) in gone {
-            let t = theme(cx);
-            section = section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .py(px(4.))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .when(banned, |d| d.child(div().text_size(px(12.)).text_color(t.text_muted).child("Banned")))
-                    .child(button(SharedString::from(format!("back-{key}")), if banned { "Unban" } else { "Let back in" }, Kind::Secondary, cx).h(px(30.)).on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(space) = this.settings_space() {
-                            space.write(|c| c.set_role(&key, MEMBER, false));
-                        }
-                        cx.notify();
-                    }))),
-            );
-        }
-        section.into_any_element()
     }
 
     // ---- Webhooks ----

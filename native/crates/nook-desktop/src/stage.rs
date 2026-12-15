@@ -177,7 +177,9 @@ impl NookApp {
             let image = self.stage.image(&id, screens.picture(&id), window);
             let zoom = self.stage.zoom.get(&id).copied().unwrap_or(1.0);
             let picture: AnyElement = match image {
-                Some(image) => img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                // Pinned to the tile's box. In the flow it would take its height from its own shape, and
+                // a tall one would run out of the bottom of the tile instead of fitting in it.
+                Some(image) => img(ImageSource::Render(image)).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Contain).into_any_element(),
                 None => div()
                     .size_full()
                     .flex()
@@ -234,8 +236,9 @@ impl NookApp {
                         cx.notify();
                     }
                 }))
-                .child(div().w(relative(zoom)).h(relative(zoom)).child(picture));
+                .child(div().relative().w(relative(zoom)).h(relative(zoom)).child(picture));
 
+            let tip = crate::emoji::gpui_tooltip;
             let tool = |name: String, glyph: &'static str, on: bool| {
                 div()
                     .id(SharedString::from(name))
@@ -265,7 +268,7 @@ impl NookApp {
             if !mine {
                 let volume = self.stage.volume.get(&id).copied().unwrap_or(1.0);
                 let k = id.clone();
-                bar = bar.child(tool(format!("stage-mute-{id}"), if volume <= 0.0 { "mute" } else if volume < 0.5 { "volume-low" } else { "volume" }, false).on_click(cx.listener(move |this, _, _, cx| {
+                bar = bar.child(tool(format!("stage-mute-{id}"), if volume <= 0.0 { "mute" } else if volume < 0.5 { "volume-low" } else { "volume" }, false).tooltip(tip(if volume <= 0.0 { "Unmute this screen" } else { "Mute this screen" })).on_click(cx.listener(move |this, _, _, cx| {
                     let now = this.stage.volume.get(&k).copied().unwrap_or(1.0);
                     this.set_stream_volume(&k, if now > 0.0 { 0.0 } else { 1.0 }, cx);
                 })));
@@ -282,14 +285,14 @@ impl NookApp {
                             .items_center()
                             .cursor_pointer()
                             .child(div().w_full().h(px(4.)).bg(if level <= volume + 0.001 { gpui::white() } else { gpui::white().opacity(0.25) }))
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_stream_volume(&k, level, cx))),
+                            .tooltip(tip("Volume")).on_click(cx.listener(move |this, _, _, cx| this.set_stream_volume(&k, level, cx))),
                     );
                 }
                 bar = bar.child(slots).child(divider());
             }
             let (k1, k2, k3) = (id.clone(), id.clone(), id.clone());
             bar = bar
-                .child(tool(format!("stage-zoom-out-{id}"), "zoom-out", false).on_click(cx.listener(move |this, _, _, cx| this.stage_zoom_by(&k1, 0.8, cx))))
+                .child(tool(format!("stage-zoom-out-{id}"), "zoom-out", false).tooltip(tip("Zoom out")).on_click(cx.listener(move |this, _, _, cx| this.stage_zoom_by(&k1, 0.8, cx))))
                 .child(
                     div()
                         .id(SharedString::from(format!("stage-fit-{id}")))
@@ -303,24 +306,24 @@ impl NookApp {
                         .cursor_pointer()
                         .hover(|s| s.bg(gpui::white().opacity(0.15)))
                         .child(if zoom <= 1.0 { "Fit".to_string() } else { format!("{:.0}%", zoom * 100.0) })
-                        .on_click(cx.listener(move |this, _, _, cx| this.stage_zoom_by(&k2, 0.0, cx))),
+                        .tooltip(tip("Fit the whole screen in")).on_click(cx.listener(move |this, _, _, cx| this.stage_zoom_by(&k2, 0.0, cx))),
                 )
-                .child(tool(format!("stage-zoom-in-{id}"), "zoom-in", false).on_click(cx.listener(move |this, _, _, cx| this.stage_zoom_by(&k3, 1.25, cx))))
+                .child(tool(format!("stage-zoom-in-{id}"), "zoom-in", false).tooltip(tip("Zoom in")).on_click(cx.listener(move |this, _, _, cx| this.stage_zoom_by(&k3, 1.25, cx))))
                 .child(divider())
-                .child(tool(format!("stage-stats-{id}"), "signal", self.stage.stats).on_click(cx.listener(|this, _, _, cx| {
+                .child(tool(format!("stage-stats-{id}"), "signal", self.stage.stats).tooltip(tip(if self.stage.stats { "Hide the details" } else { "Size, frame rate and speed" })).on_click(cx.listener(|this, _, _, cx| {
                     this.stage.stats = !this.stage.stats;
                     cx.notify();
                 })));
             if many {
                 let k = id.clone();
                 let focused = self.stage.focus.as_deref() == Some(id.as_str());
-                bar = bar.child(tool(format!("stage-focus-{id}"), if focused { "collapse" } else { "expand" }, focused).on_click(cx.listener(move |this, _, _, cx| {
+                bar = bar.child(tool(format!("stage-focus-{id}"), if focused { "collapse" } else { "expand" }, focused).tooltip(tip(if focused { "Show every screen" } else { "Show only this screen" })).on_click(cx.listener(move |this, _, _, cx| {
                     this.stage.focus = if this.stage.focus.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
                     cx.notify();
                 })));
             }
             bar = bar
-                .child(tool(format!("stage-window-{id}"), "window", full).on_click(cx.listener(|this, _, window, cx| {
+                .child(tool(format!("stage-window-{id}"), "window", full).tooltip(tip(if full { "Back to the chat" } else { "Fill the Nook window" })).on_click(cx.listener(|this, _, window, cx| {
                     if this.stage.full {
                         this.leave_full_stage(window);
                     } else {
@@ -328,7 +331,7 @@ impl NookApp {
                     }
                     cx.notify();
                 })))
-                .child(tool(format!("stage-fullscreen-{id}"), "monitor", window.is_fullscreen()).on_click(cx.listener(|this, _, window, cx| {
+                .child(tool(format!("stage-fullscreen-{id}"), "monitor", window.is_fullscreen()).tooltip(tip(if window.is_fullscreen() { "Leave full screen" } else { "Full screen" })).on_click(cx.listener(|this, _, window, cx| {
                     if window.is_fullscreen() {
                         this.leave_full_stage(window);
                     } else {

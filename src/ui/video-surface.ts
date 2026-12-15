@@ -389,7 +389,8 @@ export class VideoSurface {
     const { w, h: vh } = this.naturalSize()
     const fitScale = Math.min(box.width / w, box.height / vh)
     this.zoomed = false
-    this.scale = Math.min(1, fitScale > 0 ? fitScale : 1)
+    // The whole picture, as big as the box allows: black bars, never an edge cut off.
+    this.scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, fitScale > 0 ? fitScale : 1))
     this.tx = (box.width - w * this.scale) / 2
     this.ty = (box.height - vh * this.scale) / 2
     this.scheduleTransform()

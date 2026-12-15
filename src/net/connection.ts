@@ -361,8 +361,13 @@ export class Channel implements Transport {
    */
   async restore(): Promise<boolean> {
     const copy = await readRoom(this.room.id)
-    const mine = copy ? await readMine(this.room.id) : []
+    const mine = await readMine(this.room.id)
     const kept = this.kept
+    if (kept && !copy && this.sent === 0) {
+      // With no copy to show them in, they are only asked after: see mineArrived.
+      kept.mine = [...mine, ...kept.mine]
+      kept.older = mine.length
+    }
     if (!copy || !kept || this.sent > 0 || copy.lines.length + mine.length === 0) return false
     kept.server = copy.server
     kept.written = copy.lines.length
@@ -409,6 +414,12 @@ export class Channel implements Transport {
     if (!whole || text.length !== lines.length || kept.bytes > KEEP_LIMIT_BYTES) return this.stopKeeping()
     kept.waiting.push(...text)
     kept.at = Math.max(kept.at, this.at)
+    if (kept.mine.length) {
+      const came = new Set(text)
+      const waits = (line: string): boolean => !came.has(line)
+      kept.older = kept.mine.slice(0, kept.older).filter(waits).length
+      kept.mine = kept.mine.filter(waits)
+    }
     this.keepSoon()
   }
 
@@ -421,13 +432,25 @@ export class Channel implements Transport {
     void writeMine(this.room.id, kept.mine)
   }
 
-  /** The server has sent everything: lines of this device's from an earlier start are in the copy now. */
+  /**
+   * The server has sent everything. What this device wrote in an earlier start and is not in it may
+   * never have gone out: it goes again. The server keeps one copy of a line it already has.
+   */
   private mineArrived(): void {
     const kept = this.kept
-    if (!kept || kept.older === 0) return
-    this.writeKept()
-    kept.mine = kept.mine.slice(kept.older)
+    if (!kept) return
+    const lost = kept.mine.slice(0, kept.older)
     kept.older = 0
+    if (lost.length) this.sendLines(lost)
+  }
+
+  /** Lines the server refused: they are not shown as said at the next start, nor sent again. */
+  private forgetMine(lines: string[]): void {
+    const kept = this.kept
+    if (!kept || lines.length === 0) return
+    const refused = new Set(lines)
+    kept.older = kept.mine.slice(0, kept.older).filter((line) => !refused.has(line)).length
+    kept.mine = kept.mine.filter((line) => !refused.has(line))
     void writeMine(this.room.id, kept.mine)
   }
 
@@ -447,6 +470,8 @@ export class Channel implements Transport {
     const from = kept.written
     kept.written += lines.length
     void writeRoom(this.room.id, kept.server, from, lines, kept.at)
+    // After the copy, which holds by now what has gone from here.
+    void writeMine(this.room.id, kept.mine)
   }
 
   private stopKeeping(): void {
@@ -529,6 +554,10 @@ export class Channel implements Transport {
     if (events.length === 0) return
     const lines = await Promise.all(events.map((e) => this.sealLine(e)))
     this.keepMine(lines)
+    this.sendLines(lines)
+  }
+
+  private sendLines(lines: string[]): void {
     let batch: string[] = []
     let size = 0
     const flush = (): void => {
@@ -603,7 +632,10 @@ export class Channel implements Transport {
         this.unacked.delete(message.id)
         return
       case 'nack':
-        if (message.id) this.unacked.delete(message.id)
+        if (message.id) {
+          this.forgetMine(this.unacked.get(message.id) ?? [])
+          this.unacked.delete(message.id)
+        }
         this.onRefused?.(message.message ?? 'The server refused a write.')
         return
       default:

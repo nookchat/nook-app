@@ -143,6 +143,11 @@ fn colours(kind: Kind, t: &Theme) -> (Hsla, Hsla, Hsla) {
     }
 }
 
+/// How much of something is done, as a bar: as wide as it is given.
+pub fn progress(part: f32, fill: Hsla, behind: Hsla) -> Div {
+    div().h(px(4.)).rounded(px(2.)).overflow_hidden().bg(behind).child(div().h_full().rounded(px(2.)).bg(fill).w(gpui::relative(part.clamp(0., 1.))))
+}
+
 /// A square button holding one icon.
 pub fn icon_button(id: impl Into<ElementId>, name: &str, size: f32, cx: &App) -> Stateful<Div> {
     let t = theme(cx);

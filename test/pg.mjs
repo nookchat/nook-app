@@ -63,7 +63,9 @@ export async function freshDatabase(label = 'test') {
 export async function startServer(port, env = {}) {
   const database = env.DATABASE_URL ?? (await freshDatabase(`p${port}`))
   const files = env.NOOK_FILES ?? mkdtempSync(join(tmpdir(), `nook-files-${port}-`))
-  const child = spawn(process.execPath, ['server/server.mjs'], {
+  // NOOK_SERVER_BIN runs the checks against another build of the server, such as the one in Rust.
+  const built = process.env.NOOK_SERVER_BIN
+  const child = spawn(built ?? process.execPath, built ? [] : ['server/server.mjs'], {
     env: { ...process.env, PORT: String(port), DATABASE_URL: database, NOOK_DATA: '/nonexistent', NOOK_FILES: files, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

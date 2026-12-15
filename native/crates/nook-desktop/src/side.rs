@@ -119,10 +119,10 @@ impl NookApp {
                     .border_b_1()
                     .border_color(t.border)
                     .when(matches!(side, Side::Thread(_)), |d| {
-                        d.child(icon_button("side-back", "chevron-left", 16., cx).on_click(cx.listener(|this, _, window, cx| this.open_side(Side::Threads, window, cx))))
+                        d.child(icon_button("side-back", "chevron-left", 16., cx).tooltip(crate::emoji::gpui_tooltip("All threads")).on_click(cx.listener(|this, _, window, cx| this.open_side(Side::Threads, window, cx))))
                     })
                     .child(div().flex_1().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(17.)).child(title))
-                    .child(icon_button("side-close", "close", 14., cx).on_click(cx.listener(|this, _, window, cx| this.close_side(window, cx)))),
+                    .child(icon_button("side-close", "close", 14., cx).tooltip(crate::emoji::gpui_tooltip("Close")).on_click(cx.listener(|this, _, window, cx| this.close_side(window, cx)))),
             )
             .child(body)
             .into_any_element()

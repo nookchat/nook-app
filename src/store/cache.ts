@@ -33,7 +33,14 @@ interface RoomMeta {
   server: string
   at: number
   count: number
+  v?: number
 }
+
+/**
+ * Copies made before this one may lack lines this device wrote: the server never sent them back, and
+ * the next line's number covered theirs. Such a copy is made again, once, from the whole history.
+ */
+const COPY_VERSION = 2
 
 let opening: Promise<IDBDatabase | null> | null = null
 let queue: Promise<unknown> = Promise.resolve()
@@ -88,7 +95,7 @@ export async function readRoom(room: string): Promise<RoomCopy | null> {
   try {
     const tx = open.transaction([LINES, META], 'readonly')
     const meta = (await wait(tx.objectStore(META).get(`room:${room}`))) as RoomMeta | undefined
-    if (!meta) return null
+    if (!meta || meta.v !== COPY_VERSION) return null
     const rows = (await wait(
       tx.objectStore(LINES).getAll(IDBKeyRange.bound([room, 0], [room, Number.MAX_SAFE_INTEGER])),
     )) as { place: number; line: string }[]
@@ -108,7 +115,7 @@ export function writeRoom(room: string, server: string, from: number, lines: str
     const tx = open.transaction([LINES, META], 'readwrite')
     const store = tx.objectStore(LINES)
     lines.forEach((line, i) => store.put({ room, place: from + i, line }))
-    const meta: RoomMeta = { key: `room:${room}`, server, at, count: from + lines.length }
+    const meta: RoomMeta = { key: `room:${room}`, server, at, count: from + lines.length, v: COPY_VERSION }
     tx.objectStore(META).put(meta)
     await finished(tx)
   })
@@ -126,10 +133,7 @@ export function dropRoom(room: string): Promise<unknown> {
   })
 }
 
-/**
- * What this device wrote that the server has not sent back: it never echoes a write to the one
- * who made it, so these are in no kept place yet.
- */
+/** What this device wrote that the server has not sent back yet, so it is in no kept place. */
 export async function readMine(room: string): Promise<string[]> {
   const open = await db()
   if (!open) return []

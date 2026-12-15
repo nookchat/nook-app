@@ -59,6 +59,23 @@ pub struct Viewer {
     pub error: Option<String>,
     /// Bumped each time another item shows, so a late video is not put on the wrong one.
     generation: u64,
+    /// The video on its way, called off when something else shows or the viewer closes.
+    coming: Option<tokio::task::AbortHandle>,
+}
+
+/// Counts over every viewer opened, not only within one: a video that was still coming when its
+/// viewer closed must not start in the next.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Viewer {
+    fn stop(&mut self) {
+        if let Some(p) = self.player.take() {
+            p.stop();
+        }
+        if let Some(c) = self.coming.take() {
+            c.abort();
+        }
+    }
 }
 
 /// Each playing video's newest picture as gpui holds it.
@@ -145,12 +162,10 @@ impl NookApp {
         if items.is_empty() {
             return;
         }
-        if let Some(old) = self.viewer.take() {
-            if let Some(p) = old.player {
-                p.stop();
-            }
+        if let Some(mut old) = self.viewer.take() {
+            old.stop();
         }
-        self.viewer = Some(Viewer { items, index: 0, zoom: 1.0, player: None, error: None, generation: 0 });
+        self.viewer = Some(Viewer { items, index: 0, zoom: 1.0, player: None, error: None, generation: 0, coming: None });
         // No bigger than the screen can show: each picture is sent to the graphics card whole.
         let scale = window.scale_factor();
         let across = window.display(cx).map(|d| f32::from(d.bounds().size.width) * scale).unwrap_or(2560.0);
@@ -161,10 +176,8 @@ impl NookApp {
     }
 
     pub fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(v) = self.viewer.take() {
-            if let Some(p) = v.player {
-                p.stop();
-            }
+        if let Some(mut v) = self.viewer.take() {
+            v.stop();
         }
         self.frames.forget("viewer");
         crate::widgets::input::focus(&self.composer, window, cx);
@@ -173,14 +186,12 @@ impl NookApp {
 
     fn show_item(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(v) = self.viewer.as_mut() else { return };
-        if let Some(p) = v.player.take() {
-            p.stop();
-        }
+        v.stop();
         self.frames.forget("viewer");
         v.index = index.min(v.items.len() - 1);
         v.zoom = 1.0;
         v.error = None;
-        v.generation += 1;
+        v.generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let item = v.items[v.index].clone();
         if !item.is_video() {
             return cx.notify();
@@ -189,15 +200,18 @@ impl NookApp {
         let most_width = self.viewer_width;
         let gif = item.is_gif();
         let work = nook_core::rt::spawn(async move {
+            let watch = crate::transfers::watch(format!("view:{generation}"));
             match &item {
-                ViewItem::File { server, room, file } => nook_core::files::open_file(server, room, &file.id, &file.key, file.size, file.chunk).await,
-                ViewItem::Web { url } => nook_core::files::fetch_bytes(url, MOST_CLIP_BYTES).await,
+                ViewItem::File { server, room, file } => nook_core::files::open_file_with(server, room, &file.id, &file.key, file.size, file.chunk, watch.told()).await,
+                ViewItem::Web { url } => nook_core::files::fetch_bytes_with(url, MOST_CLIP_BYTES, watch.told()).await,
             }
         });
+        v.coming = Some(work.abort_handle());
         cx.spawn(async move |this, cx| {
             let got = work.await.map_err(|e| e.to_string()).and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 let Some(v) = this.viewer.as_mut().filter(|v| v.generation == generation) else { return };
+                v.coming = None;
                 match got {
                     Ok(bytes) => {
                         let player = Player::open(Source::Bytes(Arc::new(bytes)), Options { sound: !gif, looping: gif, autoplay: true, most_width }, waker());
@@ -252,7 +266,11 @@ impl NookApp {
         let Some(item) = self.viewer.as_ref().map(|v| v.items[v.index].clone()) else { return };
         let name = item.name();
         match item {
-            ViewItem::File { server, room, file } => self.open_attachment(&server, &room, &file, true, cx),
+            // No card in sight here to say how it goes: the folder opens with it instead.
+            ViewItem::File { server, room, file } => {
+                self.say(format!("Saving {}…", file.name), cx);
+                self.download(&server, &room, &file, true, cx);
+            }
             ViewItem::Web { url } => {
                 let coming = nook_core::rt::spawn(async move { nook_core::files::fetch_bytes(&url, MOST_CLIP_BYTES).await });
                 self.save_download(name, coming, cx);
@@ -262,9 +280,40 @@ impl NookApp {
 
     pub fn render_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
-        let (item, index, count, zoom, player, error) = {
+        let (item, index, count, zoom, player, error, generation) = {
             let v = self.viewer.as_ref()?;
-            (v.items[v.index].clone(), v.index, v.items.len(), v.zoom, v.player.clone(), v.error.clone())
+            (v.items[v.index].clone(), v.index, v.items.len(), v.zoom, v.player.clone(), v.error.clone(), v.generation)
+        };
+        // While it comes, and when it did not: how far it is, or a way to try again.
+        let coming = |words: &str, key: &str| {
+            let along = crate::transfers::along(key);
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.))
+                .text_color(gpui::white().opacity(0.8))
+                .child(words.to_string())
+                .children(along.map(|a| crate::widgets::progress(a.part(), gpui::white(), gpui::white().opacity(0.2)).w(px(280.))))
+                .children(along.map(|a| div().text_size(px(13.)).child(a.words())))
+        };
+        let try_again = |why: String, cx: &mut Context<Self>| {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(14.))
+                .text_color(gpui::white().opacity(0.8))
+                .child(why)
+                .child(crate::widgets::button("v-again", "Try again", crate::widgets::Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| {
+                    let Some((item, index)) = this.viewer.as_ref().map(|v| (v.items[v.index].clone(), v.index)) else { return };
+                    match &item {
+                        ViewItem::File { file, .. } => crate::media::again(&crate::media::file_key(file)),
+                        ViewItem::Web { url } => crate::media::again(&crate::media::web_key(url)),
+                    }
+                    cx.stop_propagation();
+                    this.show_item(index, cx);
+                })))
         };
         let _ = window;
         let white = gpui::white();
@@ -290,7 +339,7 @@ impl NookApp {
             .gap(px(6.))
             .child(div().flex_1().min_w_0().truncate().text_color(white).font_weight(FontWeight::SEMIBOLD).child(name))
             .when(count > 1, |d| d.child(div().px(px(8.)).text_size(px(13.)).text_color(white.opacity(0.7)).child(format!("{} of {count}", index + 1))))
-            .child(tool("v-zoom-out", "zoom-out").on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.8, cx))))
+            .child(tool("v-zoom-out", "zoom-out").tooltip(crate::emoji::gpui_tooltip("Zoom out")).on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.8, cx))))
             .child(
                 div()
                     .id("v-zoom-fit")
@@ -307,22 +356,37 @@ impl NookApp {
                     .child(if zoom <= 1.0 { "Fit".to_string() } else { format!("{}%", (zoom * 100.0).round()) })
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_by(0.0, cx))),
             )
-            .child(tool("v-zoom-in", "zoom-in").on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))))
+            .child(tool("v-zoom-in", "zoom-in").tooltip(crate::emoji::gpui_tooltip("Zoom in")).on_click(cx.listener(|this, _, _, cx| this.zoom_by(1.25, cx))))
             .child(div().w(px(1.)).h(px(22.)).mx(px(6.)).bg(white.opacity(0.2)))
-            .child(tool("v-save", "download").on_click(cx.listener(|this, _, _, cx| this.save_viewed(cx))))
-            .child(tool("v-close", "close").on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx))));
+            .child(tool("v-save", "download").tooltip(crate::emoji::gpui_tooltip("Save")).on_click(cx.listener(|this, _, _, cx| this.save_viewed(cx))))
+            .child(tool("v-close", "close").tooltip(crate::emoji::gpui_tooltip("Close (Esc)")).on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx))));
 
         // The room the picture has: the window, less the bars above and below.
         let viewport = window.viewport_size();
         let room_w = (f32::from(viewport.width) - 64.0).max(100.0);
         let room_h = (f32::from(viewport.height) - 64.0 - if item.is_video() && !item.is_gif() { 72.0 } else { 0.0 } - 32.0).max(100.0);
         // Its own size, made smaller only when it does not fit, never stretched; then the zoom.
+        // A click on it stays on it: it pauses a video, and another plays it again.
+        let pauses = player.clone().filter(|_| !item.is_gif());
+        let view = cx.entity().downgrade();
         let sized = move |natural: Option<(u32, u32)>, element: gpui::Img| -> AnyElement {
             match natural {
                 Some((w, h)) if w > 0 && h > 0 => {
                     let fit = (room_w / w as f32).min(room_h / h as f32).min(1.0);
                     let scale = fit * zoom;
-                    element.w(px(w as f32 * scale)).h(px(h as f32 * scale)).flex_none().into_any_element()
+                    div()
+                        .id("viewer-shown")
+                        .flex_none()
+                        .when(pauses.is_some(), |d| d.cursor_pointer())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(p) = &pauses {
+                                p.toggle();
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            }
+                        })
+                        .child(element.w(px(w as f32 * scale)).h(px(h as f32 * scale)).flex_none())
+                        .into_any_element()
                 }
                 _ => element.size_full().object_fit(ObjectFit::Contain).into_any_element(),
             }
@@ -339,8 +403,10 @@ impl NookApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(white.opacity(0.7))
-                    .child(error.clone().or_else(|| player.as_ref().and_then(|p| p.failed())).unwrap_or_else(|| "Opening the video…".into()))
+                    .child(match error.clone().or_else(|| player.as_ref().and_then(|p| p.failed())) {
+                        Some(why) => try_again(why, cx),
+                        None => coming("Opening the video…", &format!("view:{generation}")),
+                    })
                     .into_any_element(),
             }
         } else {
@@ -353,8 +419,33 @@ impl NookApp {
                     let natural = crate::chat::image_size(&image);
                     sized(natural, img(image))
                 }
-                Media::Failed => div().size_full().flex().items_center().justify_center().text_color(white.opacity(0.7)).child("Could not open the picture").into_any_element(),
-                Media::Loading => div().size_full().flex().items_center().justify_center().text_color(white.opacity(0.7)).child("Opening…").into_any_element(),
+                Media::Failed => div().size_full().flex().items_center().justify_center().child(try_again("Could not open the picture.".into(), cx)).into_any_element(),
+                Media::Unreadable => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(14.))
+                            .text_color(gpui::white().opacity(0.8))
+                            .child("Nook can't show this kind of picture. Save it to open it in another app.")
+                            .child(crate::widgets::button("v-save-it", "Save", crate::widgets::Kind::Secondary, cx).on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.save_viewed(cx);
+                            }))),
+                    )
+                    .into_any_element(),
+                Media::Loading => {
+                    let key = match &item {
+                        ViewItem::File { file, .. } => crate::media::file_key(file),
+                        ViewItem::Web { url } => crate::media::web_key(url),
+                    };
+                    div().size_full().flex().items_center().justify_center().child(coming("Opening the picture…", &key)).into_any_element()
+                }
             }
         };
         let stage = div()
@@ -370,14 +461,9 @@ impl NookApp {
                     cx.stop_propagation();
                 }
             }))
+            // A click beside the picture or video puts it away.
+            .on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx)))
             .child(div().min_w_full().min_h_full().p(px(16.)).flex().items_center().justify_center().child(shown))
-            // A click anywhere on a video pauses it, and another plays it again.
-            .when_some(player.clone().filter(|_| !item.is_gif()), |d, p| {
-                d.cursor_pointer().on_click(cx.listener(move |_, _, _, cx| {
-                    p.toggle();
-                    cx.notify();
-                }))
-            })
             .when(count > 1, |d| {
                 let arrow = |id: &'static str, glyph: &'static str| {
                     div()
@@ -552,7 +638,7 @@ impl NookApp {
     }
 
     /// Clips scrolled away stop; the window lets go of old frames.
-    pub fn sweep_videos(&mut self, window: &mut Window) {
+    pub fn sweep_videos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let idle: Vec<String> = self.clips.iter().filter(|(_, s)| now.duration_since(s.drawn) > CLIP_IDLE).map(|(k, _)| k.clone()).collect();
         for key in idle {
@@ -564,6 +650,7 @@ impl NookApp {
             self.frames.forget(&format!("clip:{key}"));
         }
         self.frames.sweep(window);
+        crate::media::sweep(window, cx);
     }
 }
 

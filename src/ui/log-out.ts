@@ -20,8 +20,14 @@ export const loggingOut = (): boolean => going
  */
 export async function logOutHere(words = 'Logging out'): Promise<void> {
   if (going) return
-  going = true
   showBoot(words)
+  await leaveAccount()
+  window.location.replace(window.location.pathname)
+}
+
+/** All of a log out but the reload: what one account kept here must not reach the next. */
+export async function leaveAccount(): Promise<void> {
+  going = true
   for (const space of spaces.all()) space.leaveVoice()
   await Promise.race([
     forgetPush(spaces.all()).catch(() => undefined),
@@ -30,5 +36,4 @@ export async function logOutHere(words = 'Logging out'): Promise<void> {
   closeConnections()
   forgetEverything([THEME_KEY])
   await Promise.race([wipeCache(), new Promise((done) => window.setTimeout(done, LOG_OUT_WAIT_MS))])
-  window.location.replace(window.location.pathname)
 }

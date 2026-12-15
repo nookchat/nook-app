@@ -61,10 +61,10 @@ pub const PERMISSIONS: &[PermissionInfo] = &[
 ];
 
 /// The choices for how good voices may be, in kilobits a second, and shared screens, in rows.
-pub const VOICE_QUALITIES: [u32; 3] = [32, 64, 96];
+pub const VOICE_QUALITIES: [u32; 4] = [32, 64, 96, 256];
 pub const SCREEN_QUALITIES: [u32; 2] = [480, 720];
 
-/// How good voices and shared screens may be in a space. 0 is as good as Nook goes.
+/// How good voices and shared screens may be in a space. 0 is as Nook sends them when nobody chose.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Quality {
     pub voice_kbps: u32,

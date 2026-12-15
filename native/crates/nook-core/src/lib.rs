@@ -33,4 +33,5 @@ pub mod space;
 pub mod store;
 pub mod templates;
 pub mod text_merge;
+pub mod vault;
 pub mod words;

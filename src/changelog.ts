@@ -17,6 +17,47 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    id: '2026-12-15',
+    title: 'See who reacted in the small app',
+    items: [
+      'Rest the pointer on a reaction to see who left it.',
+      'The buttons in a chat say what they do when you point at them.',
+    ],
+  },
+  {
+    id: '2026-12-14-4',
+    title: 'Adding a device is much easier',
+    items: [
+      'The small app can link devices now. Show a QR code or a code in Settings, Devices & backup, or paste a link when you sign in.',
+      'One device shows the code and the other takes it, with clear steps. Nook says when it worked, and what to do when it didn’t.',
+      'Before a device changes account, Nook asks if that’s really you.',
+      'The small app can make a recovery key, save a backup and log out.',
+      'Messages you wrote no longer go missing from your own device, and ones you wrote offline go out the next time you open Nook.',
+      'Spoilers stay hidden in replies and on Home.',
+    ],
+  },
+  {
+    id: '2026-12-14-3',
+    title: 'A home page worth opening',
+    items: [
+      'Home in the small app shows the latest from all your spaces, with your spaces on the left. Make or join one from there.',
+      'Shared screens always fit, with nothing cut off. In the small app, point at a button to see what it does.',
+      'In the small app, click beside a picture or video to close it, and click a face or name in the chat to see who it is.',
+      'Voices can go up to 256 kbps in the small app. Pick it in Space settings, Voice & video quality.',
+      'Settings are tidier: input sensitivity comes right after the mic test, and what’s new is there to read in About.',
+    ],
+  },
+  {
+    id: '2026-12-14-2',
+    title: 'See how your files are getting on in the small app',
+    items: [
+      'Files you send show how far along they are, and you can cancel. If one doesn’t make it, nothing is lost: press Try again.',
+      'Pictures show how much has loaded, with a blurred preview first. If one doesn’t load, click it to try again.',
+      'Files you download show their progress in the message. Click a saved file to show it in its folder.',
+      'Voice calls lose fewer connections when somebody joins.',
+    ],
+  },
+  {
     id: '2026-12-14',
     title: 'Check for updates and test your servers in the small app',
     items: [

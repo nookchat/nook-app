@@ -12,10 +12,12 @@ use nook_core::space::Space;
 use nook_core::words::known_names;
 
 use crate::app::{Dialog, NookApp};
+use crate::emoji::gpui_tooltip;
 use crate::select::{list_mark, plain_piece, shown_words, Area, Piece};
 use crate::format::{only_emoji, preview, Block, Mark, Reader, Rich};
 use crate::theme::{theme, Theme, DISPLAY};
-use crate::widgets::{avatar, clock, day, icon, icon_button};
+use crate::outbox::{Download, Pending, Sending};
+use crate::widgets::{avatar, button, clock, day, icon, icon_button, progress, Kind};
 
 const QUICK: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🎉"];
 /// Messages closer than this from one person share a head.
@@ -116,13 +118,13 @@ impl NookApp {
                     )
                     .when_some(channel.strip_prefix('@').filter(|k| space.call().is_none_or(|c| c.with != *k)), |d, key| {
                         let (space, key) = (space.clone(), key.to_string());
-                        d.child(head_button("head-call", "phone", cx).on_click(cx.listener(move |this, _, _, cx| this.start_call(space.clone(), key.clone(), cx))))
+                        d.child(head_button("head-call", "phone", cx).tooltip(gpui_tooltip("Call")).on_click(cx.listener(move |this, _, _, cx| this.start_call(space.clone(), key.clone(), cx))))
                     })
-                    .child(head_button("head-search", "search", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Search, window, cx))))
-                    .when(!direct, |d| d.child(head_button("head-threads", "thread", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Threads, window, cx)))))
-                    .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Pins, window, cx)))))
+                    .child(head_button("head-search", "search", cx).tooltip(gpui_tooltip("Search")).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Search, window, cx))))
+                    .when(!direct, |d| d.child(head_button("head-threads", "thread", cx).tooltip(gpui_tooltip("Threads")).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Threads, window, cx)))))
+                    .when(!direct, |d| d.child(head_button("head-pins", "pin", cx).tooltip(gpui_tooltip("Pinned messages")).on_click(cx.listener(|this, _, window, cx| this.open_side(crate::side::Side::Pins, window, cx)))))
                     .when(!direct, |d| {
-                        d.child(head_button("members-toggle", "people", cx).when(self.show_members && self.side.is_none(), |d| d.bg(t.accent_soft)).on_click(cx.listener(|this, _, _, cx| {
+                        d.child(head_button("members-toggle", "people", cx).tooltip(gpui_tooltip(if self.show_members && self.side.is_none() { "Hide people" } else { "Show people" })).when(self.show_members && self.side.is_none(), |d| d.bg(t.accent_soft)).on_click(cx.listener(|this, _, _, cx| {
                             this.show_members = this.side.take().is_some() || !this.show_members;
                             cx.notify();
                         })))
@@ -145,13 +147,18 @@ impl NookApp {
             })
             .child({
                 let typing = crate::typing::who(space, channel);
-                div()
-                    .flex_none()
-                    .h(px(20.))
-                    .px(px(24.))
-                    .text_size(px(12.5))
-                    .text_color(t.text_muted)
-                    .when(!typing.is_empty(), |d| d.child(format!("{}…", crate::typing::words(&typing))))
+                // In the messages' column, level with the left of their faces.
+                div().flex_none().w_full().flex().justify_center().child(
+                    div()
+                        .w_full()
+                        .max_w(px(960.))
+                        .h(px(20.))
+                        .px(px(16.))
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(t.text_muted)
+                        .when(!typing.is_empty(), |d| d.child(format!("{}…", crate::typing::words(&typing)))),
+                )
             })
             .child(self.render_composer(&row, composer_focused, may_talk, cx))
     }
@@ -176,7 +183,7 @@ impl NookApp {
                     .child(div().flex_none().child("Replying to"))
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(t.name_colour(&m.author)).child(m.name.clone()))
                     .child(div().flex_1().min_w_0().truncate().child(rich_text(SharedString::from(format!("reply-{}", m.id)), &p, &t, &Default::default(), "")))
-                    .child(icon_button("cancel-reply", "close", 14., cx).on_click(cx.listener(|this, _, _, cx| {
+                    .child(icon_button("cancel-reply", "close", 14., cx).tooltip(gpui_tooltip("Cancel the reply")).on_click(cx.listener(|this, _, _, cx| {
                         this.reply = None;
                         cx.notify();
                     })))
@@ -200,7 +207,7 @@ impl NookApp {
             None
         };
         let typed = !self.composer.read(cx).text().trim().is_empty();
-        let tool = |id: &'static str, name: &'static str, size: f32| {
+        let tool = |id: &'static str, name: &'static str, size: f32, label: &'static str| {
             div()
                 .id(id)
                 .flex_none()
@@ -211,6 +218,7 @@ impl NookApp {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.surface_2))
+                .tooltip(gpui_tooltip(label))
                 .child(icon(name, size, t.text_muted))
         };
         div().flex_none().w_full().flex().justify_center().px(px(16.)).pb(px(16.)).child(
@@ -224,7 +232,8 @@ impl NookApp {
                 .border_1()
                 .border_color(if focused { t.focus_ring } else { t.border })
                 .children(above.map(|a| div().pl(px(10.)).pr(px(6.)).pt(px(4.)).child(a)))
-                .when(!self.outbox.is_empty() || self.uploading > 0, |d| d.child(self.render_outbox(cx)))
+                .children(self.sending.iter().map(|s| self.render_sending(s, cx)).collect::<Vec<_>>())
+                .when(!self.outbox.is_empty() || self.uploading > 0 || self.preparing > 0, |d| d.child(self.render_outbox(cx)))
                 .child(if let Some(bar) = self.render_voice_bar(cx) { bar } else {
                     div()
                         .flex()
@@ -236,9 +245,9 @@ impl NookApp {
                         .pr(px(6.))
                         .py(px(4.))
                         .when(!may_talk, |d| d.opacity(0.5))
-                        .child(tool("attach", "paperclip", 20.).on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
-                        .child(tool("clip", "clapper", 20.).on_click(cx.listener(|this, _, _, cx| this.open_clips(cx))))
-                        .when(!direct_here, |d| d.child(tool("poll", "poll", 20.).on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
+                        .child(tool("attach", "paperclip", 20., "Attach files").on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
+                        .child(tool("clip", "clapper", 20., "Share a clip from your recordings").on_click(cx.listener(|this, _, _, cx| this.open_clips(cx))))
+                        .when(!direct_here, |d| d.child(tool("poll", "poll", 20., "Make a poll").on_click(cx.listener(|this, _, window, cx| this.open_poll("", window, cx)))))
                         // A narrow chat puts the buttons on the right under what you type.
                         .child(div().relative().flex_1().min_w(px(110.)).py(px(11.)).px(px(4.)).child(self.composer.clone()).children(suggest))
                         .child(div().ml_auto().flex_none().flex().items_end().gap(px(2.)).child(
@@ -255,11 +264,12 @@ impl NookApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_muted)
                                 .hover(move |s| s.bg(t.surface_2))
+                                .tooltip(gpui_tooltip("Find a GIF"))
                                 .child("GIF")
                                 .on_click(cx.listener(|this, _, window, cx| this.toggle_gifs(window, cx))),
                         )
-                        .child(tool("emoji", "smile", 21.).on_click(cx.listener(|this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::Composer, window, cx))))
-                        .child(if typed {
+                        .child(tool("emoji", "smile", 21., "Emoji").on_click(cx.listener(|this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::Composer, window, cx))))
+                        .child(if typed || !self.outbox.is_empty() {
                             div()
                                 .id("send")
                                 .flex_none()
@@ -270,13 +280,14 @@ impl NookApp {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
+                                .tooltip(gpui_tooltip("Send"))
                                 .child(icon("send", 19., t.on_accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.composer.update(cx, |_, cx| cx.emit(crate::widgets::input::InputEvent::Submit));
                                 }))
                                 .into_any_element()
                         } else {
-                            tool("mic", "mic", 20.).on_click(cx.listener(|this, _, _, cx| this.start_voice_note(cx))).into_any_element()
+                            tool("mic", "mic", 20., "Record a voice message").on_click(cx.listener(|this, _, _, cx| this.start_voice_note(cx))).into_any_element()
                         }))
                         .into_any_element()
                 }),
@@ -330,6 +341,11 @@ impl NookApp {
         };
         let name_colour = t.level_colour(&row.auth.level_of(&m.author).colour).unwrap_or_else(|| t.name_colour(&m.author));
 
+        // A click on their face or name opens their profile. A webhook has none, and neither does a
+        // conversation opened from Home, which is not in its space.
+        let author = (m.hook.is_none() && self.space().is_some()).then(|| m.author.clone());
+        let name_of = author.clone();
+
         let mut body = div().flex().flex_col().flex_1().min_w_0();
         if let Some(target) = m.reply_to.as_ref() {
             let target = self.by_id.get(target).and_then(|i| self.messages.get(*i)).cloned();
@@ -342,7 +358,15 @@ impl NookApp {
                     .items_baseline()
                     .gap(px(8.))
                     .mb(px(2.))
-                    .child(div().font_weight(FontWeight::BOLD).line_height(px(20.)).text_color(name_colour).child(m.name.clone()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("name-{id}")))
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(px(20.))
+                            .text_color(name_colour)
+                            .when_some(name_of, |d, who| d.cursor_pointer().hover(|s| s.underline()).on_click(cx.listener(move |this, _, window, cx| this.open_dialog(Dialog::Profile(who.clone()), window, cx))))
+                            .child(m.name.clone()),
+                    )
                     .when(m.hook.is_some(), |d| d.child(div().px(px(5.)).rounded(px(4.)).bg(t.accent_soft).text_color(t.accent_text).text_size(px(10.)).font_weight(FontWeight::BOLD).child("BOT")))
                     .child(div().text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(clock(m.at))),
             );
@@ -390,15 +414,42 @@ impl NookApp {
                     continue;
                 }
                 let (server, room, f) = (row.server.clone(), row.room.clone(), file.clone());
+                let along = crate::transfers::along(&format!("down:{}", file.id));
+                let state = self.downloads.get(&file.id);
+                let going = matches!(state, Some(Download::Going(_)));
+                let (about, colour) = match state {
+                    Some(Download::Going(_)) => (along.map(|a| a.words()).unwrap_or_else(|| "Starting…".into()), t.text_secondary),
+                    Some(Download::Done(_)) => ("Saved · Click to show it in its folder".to_string(), t.good()),
+                    Some(Download::Failed) => ("Not saved · Click to try again".to_string(), t.danger),
+                    None => (size_label(file.size), t.text_muted),
+                };
+                let end = match state {
+                    Some(Download::Going(_)) => {
+                        let id = file.id.clone();
+                        icon_button(SharedString::from(format!("stop-{id}")), "close", 14., cx)
+                            .tooltip(gpui_tooltip("Stop the download"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.stop_download(&id, cx);
+                            }))
+                            .into_any_element()
+                    }
+                    Some(Download::Done(_)) => icon("check", 18., t.good()).into_any_element(),
+                    Some(Download::Failed) => icon("refresh", 18., t.danger).into_any_element(),
+                    None => icon("download", 18., t.text_secondary).into_any_element(),
+                };
                 body = body.child(
                     div()
                         .id(SharedString::from(format!("file-{}", file.id)))
+                        .relative()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap(px(10.))
                         .mt(px(4.))
                         .px(px(14.))
                         .py(px(10.))
+                        .min_w(px(320.))
                         .max_w(px(440.))
                         .rounded(px(10.))
                         .bg(t.surface_1)
@@ -407,9 +458,11 @@ impl NookApp {
                         .cursor_pointer()
                         .hover(move |s| s.border_color(t.border_strong))
                         .child(icon("file", 20., t.text_muted))
-                        .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().font_weight(FontWeight::MEDIUM).child(file.name.clone())).child(div().text_size(px(12.)).line_height(px(16.)).text_color(t.text_muted).child(size_label(file.size))))
-                        .child(icon("download", 18., t.text_secondary))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(&server, &room, &f, true, cx))),
+                        .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().font_weight(FontWeight::MEDIUM).child(file.name.clone())).child(div().text_size(px(12.)).line_height(px(16.)).truncate().text_color(colour).child(about)))
+                        .child(div().flex_none().size(px(28.)).flex().items_center().justify_center().child(end))
+                        .when(state.is_none(), |d| d.tooltip(gpui_tooltip("Download")))
+                        .when(going, |d| d.child(div().absolute().left_0().right_0().bottom_0().child(progress(along.map(|a| a.part()).unwrap_or(0.), t.accent, t.surface_2))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.download_clicked(&server, &room, &f, cx))),
                 );
             }
             if !m.text.is_empty() && m.poll.is_none() {
@@ -446,6 +499,7 @@ impl NookApp {
                         .bg(if on { t.accent_soft } else { t.surface_1 })
                         .cursor_pointer()
                         .text_size(px(14.))
+                        .tooltip(gpui_tooltip(format!("{emoji} {} reacted", who_reacted(who, row))))
                         .child(div().text_size(px(18.)).line_height(px(20.)).child(emoji.clone()))
                         .child(div().font_weight(FontWeight::MEDIUM).text_color(t.text_primary).child(who.len().to_string()))
                         .on_click(cx.listener(move |this, _, _, cx| this.react(&target, &e, !on, cx))),
@@ -465,6 +519,7 @@ impl NookApp {
                     .border_color(t.border)
                     .bg(t.surface_1)
                     .cursor_pointer()
+                    .tooltip(gpui_tooltip("React to this message"))
                     .child(icon("plus", 16., t.text_muted))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.picker_for = Some(add_for.clone());
@@ -509,7 +564,17 @@ impl NookApp {
                 .child(clock(m.at))
                 .into_any_element()
         } else {
-            div().w(px(40.)).flex_none().pt(px(2.)).child(avatar(&m.author, &m.name, picture, 40., cx)).into_any_element()
+            div()
+                .w(px(40.))
+                .flex_none()
+                .pt(px(2.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("face-of-{id}")))
+                        .when_some(author, |d, who| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.open_dialog(Dialog::Profile(who.clone()), window, cx))))
+                        .child(avatar(&m.author, &m.name, picture, 40., cx)),
+                )
+                .into_any_element()
         };
         let picker_open = self.picker_for.as_deref() == Some(id.as_str());
         div()
@@ -581,20 +646,20 @@ impl NookApp {
                 );
             }
             let more = id.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("more-{id}")), "plus", 14., cx).on_click(cx.listener(move |this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::React(more.clone()), window, cx))));
-            return bar.child(icon_button(SharedString::from(format!("unpick-{id}")), "close", 14., cx).on_click(cx.listener(|this, _, _, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("more-{id}")), "plus", 14., cx).tooltip(gpui_tooltip("More emoji")).on_click(cx.listener(move |this, _, window, cx| this.open_emoji(crate::emoji::EmojiFor::React(more.clone()), window, cx))));
+            return bar.child(icon_button(SharedString::from(format!("unpick-{id}")), "close", 14., cx).tooltip(gpui_tooltip("Cancel")).on_click(cx.listener(|this, _, _, cx| {
                 this.picker_for = None;
                 cx.notify();
             })));
         }
         let react_id = id.clone();
-        bar = bar.child(icon_button(SharedString::from(format!("t-react-{id}")), "smile", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+        bar = bar.child(icon_button(SharedString::from(format!("t-react-{id}")), "smile", 16., cx).tooltip(gpui_tooltip("React")).on_click(cx.listener(move |this, _, _, cx| {
             this.picker_for = Some(react_id.clone());
             cx.notify();
         })));
         if !row.direct {
             let target = m.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-reply-{id}")), "reply", 16., cx).on_click(cx.listener(move |this, _, window, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-reply-{id}")), "reply", 16., cx).tooltip(gpui_tooltip("Reply")).on_click(cx.listener(move |this, _, window, cx| {
                 this.reply = Some(target.clone());
                 this.editing = None;
                 crate::widgets::input::focus(&this.composer, window, cx);
@@ -603,21 +668,21 @@ impl NookApp {
         }
         if !row.direct && !m.in_thread {
             let root = id.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-thread-{id}")), "thread", 16., cx).on_click(cx.listener(move |this, _, window, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-thread-{id}")), "thread", 16., cx).tooltip(gpui_tooltip("Reply in a thread")).on_click(cx.listener(move |this, _, window, cx| {
                 this.side = None;
                 this.open_side(crate::side::Side::Thread(root.clone()), window, cx);
             })));
         }
         if mine && m.poll.is_none() {
             let target = m.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-edit-{id}")), "edit", 16., cx).on_click(cx.listener(move |this, _, window, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-edit-{id}")), "edit", 16., cx).tooltip(gpui_tooltip("Edit")).on_click(cx.listener(move |this, _, window, cx| {
                 this.start_edit(&target, cx);
                 crate::widgets::input::focus(&this.composer, window, cx);
             })));
         }
         if row.may_pin && !row.direct {
             let (target, on) = (id.clone(), !m.pinned);
-            bar = bar.child(icon_button(SharedString::from(format!("t-pin-{id}")), "pin", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-pin-{id}")), "pin", 16., cx).tooltip(gpui_tooltip(if on { "Pin" } else { "Unpin" })).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(space) = this.space() {
                     space.write(|c| c.pin(&target, on));
                 }
@@ -625,13 +690,13 @@ impl NookApp {
             })));
         }
         let text = m.text.clone();
-        bar = bar.child(icon_button(SharedString::from(format!("t-copy-{id}")), "copy", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+        bar = bar.child(icon_button(SharedString::from(format!("t-copy-{id}")), "copy", 16., cx).tooltip(gpui_tooltip("Copy text")).on_click(cx.listener(move |this, _, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
             this.say("Copied.", cx);
         })));
         if mine || row.may_delete {
             let target = id.clone();
-            bar = bar.child(icon_button(SharedString::from(format!("t-del-{id}")), "trash", 16., cx).on_click(cx.listener(move |this, _, _, cx| {
+            bar = bar.child(icon_button(SharedString::from(format!("t-del-{id}")), "trash", 16., cx).tooltip(gpui_tooltip("Delete")).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(space) = this.space() {
                     space.write(|c| c.retract(&target));
                 }
@@ -647,15 +712,7 @@ impl NookApp {
         let mut row = div().flex().flex_wrap().gap(px(8.)).px(px(14.)).pt(px(12.));
         for f in &self.outbox {
             let id = f.id;
-            let face: AnyElement = if let Some(preview) = f.preview.clone() {
-                gpui::img(gpui::ImageSource::Image(preview))
-                .size(px(44.))
-                .rounded(px(8.))
-                .object_fit(gpui::ObjectFit::Cover)
-                .into_any_element()
-            } else {
-                div().size(px(44.)).rounded(px(8.)).bg(t.surface_2).flex().items_center().justify_center().child(icon("file", 20., t.text_secondary)).into_any_element()
-            };
+            let face = face_of(f, &t);
             row = row.child(
                 div()
                     .relative()
@@ -678,13 +735,99 @@ impl NookApp {
                             .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(f.name.clone()))
                             .child(div().text_size(px(12.)).text_color(t.text_muted).child(crate::outbox::size_label(f.bytes.len()))),
                     )
-                    .child(div().absolute().top(px(4.)).right(px(4.)).child(icon_button(SharedString::from(format!("unsend-{id}")), "close", 12., cx).on_click(cx.listener(move |this, _, _, cx| this.drop_pending(id, cx))))),
+                    .child(div().absolute().top(px(4.)).right(px(4.)).child(icon_button(SharedString::from(format!("unsend-{id}")), "close", 12., cx).tooltip(gpui_tooltip("Take this file out")).on_click(cx.listener(move |this, _, _, cx| this.drop_pending(id, cx))))),
             );
         }
+        let quiet = |words: String| div().flex().items_center().px(px(10.)).text_size(px(13.)).text_color(t.text_muted).child(words);
+        if self.preparing > 0 {
+            row = row.child(quiet(if self.preparing == 1 { "Getting a file ready…".into() } else { format!("Getting {} files ready…", self.preparing) }));
+        }
         if self.uploading > 0 {
-            row = row.child(div().flex().items_center().px(px(10.)).text_size(px(13.)).text_color(t.text_muted).child(if self.uploading == 1 { "Sending a file…".to_string() } else { format!("Sending {} messages with files…", self.uploading) }));
+            row = row.child(quiet(if self.uploading == 1 { "Sending a voice message…".into() } else { format!("Sending {} voice messages…", self.uploading) }));
         }
         row
+    }
+
+    /// A message whose files are on their way up: how far each is, and a way to call it off. One
+    /// that did not make it stays, to try again.
+    fn render_sending(&self, s: &Sending, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let id = s.id;
+        let up = s.sent.lock().len();
+        let here = self.space().is_some_and(|space| space.room.id == s.space.room.id && self.channel_in(&space) == s.channel);
+        let place = match &s.channel {
+            _ if here => String::new(),
+            c if c.starts_with('@') => " in a direct message".into(),
+            c => format!(" to #{c}"),
+        };
+        let (title, colour) = match &s.error {
+            Some(why) => (format!("Not sent{place}: {why}"), t.danger),
+            None if s.files.len() > 1 => (format!("Sending{place} · {} of {}", (up + 1).min(s.files.len()), s.files.len()), t.text_secondary),
+            None => (format!("Sending{place}"), t.text_secondary),
+        };
+        let mut files = div().flex().flex_wrap().gap(px(8.));
+        for (n, f) in s.files.iter().enumerate() {
+            let along = crate::transfers::along(&f.key());
+            let (words, part) = match along {
+                _ if n < up => ("Uploaded".to_string(), 1.),
+                _ if s.error.is_some() => (if n == up { "Did not upload".into() } else { "Waiting".into() }, 0.),
+                _ if n > up => (format!("Waiting · {}", crate::outbox::size_label(f.bytes.len())), 0.),
+                None => ("Encrypting…".into(), 0.),
+                Some(a) if a.whole() => ("Finishing…".into(), 1.),
+                Some(a) => (a.words(), a.part()),
+            };
+            let failed = s.error.is_some() && n == up;
+            files = files.child(
+                div()
+                    .w(px(260.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .p(px(6.))
+                    .pr(px(12.))
+                    .rounded(px(12.))
+                    .bg(t.surface_0)
+                    .border_1()
+                    .border_color(if failed { t.danger } else { t.border })
+                    .child(face_of(f, &t))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(div().truncate().text_size(px(13.)).line_height(px(17.)).font_weight(FontWeight::SEMIBOLD).child(f.name.clone()))
+                            .child(div().truncate().text_size(px(12.)).line_height(px(15.)).text_color(if failed { t.danger } else { t.text_muted }).child(words))
+                            .child(progress(part, if n < up { t.good() } else { t.accent }, t.surface_2)),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(14.))
+            .pt(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().text_size(px(13.)).text_color(colour).child(title))
+                    .when(s.error.is_some(), |d| {
+                        d.child(button(SharedString::from(format!("resend-{id}")), "Try again", Kind::Secondary, cx).h(px(30.)).text_size(px(13.)).on_click(cx.listener(move |this, _, _, cx| this.send_up(id, cx))))
+                    })
+                    .child(
+                        button(SharedString::from(format!("stop-sending-{id}")), if s.error.is_some() { "Discard" } else { "Cancel" }, Kind::Ghost, cx)
+                            .h(px(30.))
+                            .text_size(px(13.))
+                            .on_click(cx.listener(move |this, _, _, cx| this.stop_sending(id, cx))),
+                    ),
+            )
+            .when(!s.text.is_empty(), |d| d.child(div().truncate().text_size(px(13.)).text_color(t.text_primary).child(s.text.lines().next().unwrap_or("").to_string())))
+            .child(files)
+            .into_any_element()
     }
 
     /// Shows the pictures of a message in a channel marked NSFW, here only.
@@ -707,6 +850,9 @@ impl NookApp {
         let items = viewable.to_vec();
         let video = f.is_video();
         let hidden = veiled.map(str::to_string);
+        let key = crate::media::file_key(f);
+        let failed = !video && matches!(shown, Some(crate::media::Media::Failed));
+        let again = key.clone();
         let mut tile = div()
             .id(SharedString::from(format!("tile-{}", f.id)))
             .relative()
@@ -720,6 +866,10 @@ impl NookApp {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| match &hidden {
                 Some(id) => this.unveil(id, cx),
+                None if failed => {
+                    crate::media::again(&again);
+                    cx.notify();
+                }
                 None => this.open_viewer(items.clone(), at, window, cx),
             }));
         if veiled.is_some() {
@@ -731,10 +881,14 @@ impl NookApp {
         }
         match shown {
             Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
-            Some(crate::media::Media::Failed) => tile = tile.child(div().size_full().flex().items_center().justify_center().text_size(px(12.)).text_color(t.text_muted).child("Could not open")),
+            Some(crate::media::Media::Failed) if !video => tile = tile.child(did_not_come(w, t)),
+            Some(crate::media::Media::Unreadable) if !video && thumb.is_none() => tile = tile.child(cannot_show(w, &f.name, t)),
             _ => {
                 if let Some(thumb) = thumb {
                     tile = tile.child(img(thumb).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover).opacity(0.6));
+                }
+                if !video {
+                    tile = tile.children(crate::transfers::along(&key).map(|a| on_its_way(a, w)));
                 }
             }
         }
@@ -770,6 +924,9 @@ impl NookApp {
         let (w, h) = crate::media::fit(natural.map(|s| s.0), natural.map(|s| s.1), 320., 240.);
         let items = viewable.to_vec();
         let hidden = veiled.map(str::to_string);
+        let key = crate::media::web_key(src);
+        let failed = matches!(shown, Some(crate::media::Media::Failed));
+        let again = key.clone();
         let mut tile = div()
             .id(SharedString::from(format!("pic-{id}-{n}")))
             .relative()
@@ -782,6 +939,10 @@ impl NookApp {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| match &hidden {
                 Some(id) => this.unveil(id, cx),
+                None if failed => {
+                    crate::media::again(&again);
+                    cx.notify();
+                }
                 None => this.open_viewer(items.clone(), n, window, cx),
             }));
         if veiled.is_some() {
@@ -793,8 +954,9 @@ impl NookApp {
         }
         match shown {
             Some(crate::media::Media::Ready(image)) => tile = tile.child(img(image).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
-            Some(crate::media::Media::Failed) => tile = tile.child(div().size_full().flex().items_center().justify_center().p(px(8.)).text_size(px(12.)).text_color(t.text_muted).child("Could not open the picture")),
-            Some(crate::media::Media::Loading) => {}
+            Some(crate::media::Media::Failed) => tile = tile.child(did_not_come(w, t)),
+            Some(crate::media::Media::Unreadable) => tile = tile.child(cannot_show(w, src, t)),
+            Some(crate::media::Media::Loading) => tile = tile.children(crate::transfers::along(&key).map(|a| on_its_way(a, w))),
             None => match frame {
                 Some(frame) => tile = tile.child(img(gpui::ImageSource::Render(frame)).size_full().rounded(px(13.)).object_fit(ObjectFit::Cover)),
                 None if clip_failed => {
@@ -921,42 +1083,70 @@ impl NookApp {
         frame.into_any_element()
     }
 
-    /// Opens a file with what the system has for it, or saves it to Downloads first.
-    pub fn open_attachment(&mut self, server: &str, room: &str, f: &nook_core::clean::Attachment, save: bool, cx: &mut Context<Self>) {
-        let (server, room, f2) = (server.to_string(), room.to_string(), f.clone());
-        let work = nook_core::rt::spawn(async move { nook_core::files::open_file(&server, &room, &f2.id, &f2.key, f2.size, f2.chunk).await });
-        let name = safe_name(&f.name);
+    /// A click on a file in a message: saves it, or shows where it was saved.
+    fn download_clicked(&mut self, server: &str, room: &str, f: &nook_core::clean::Attachment, cx: &mut Context<Self>) {
+        match self.downloads.get(&f.id) {
+            Some(Download::Going(_)) => {}
+            // Unless it was moved or deleted since.
+            Some(Download::Done(path)) if path.exists() => cx.reveal_path(path),
+            _ => self.download(server, room, f, false, cx),
+        }
+    }
+
+    /// Puts a file in the Downloads folder. Its card says how it goes.
+    pub fn download(&mut self, server: &str, room: &str, f: &nook_core::clean::Attachment, reveal: bool, cx: &mut Context<Self>) {
+        if matches!(self.downloads.get(&f.id), Some(Download::Going(_))) {
+            return;
+        }
+        let (server, room, f) = (server.to_string(), room.to_string(), f.clone());
         let id = f.id.clone();
-        self.say(if save { format!("Saving {}…", f.name) } else { format!("Opening {}…", f.name) }, cx);
+        let work = nook_core::rt::spawn(async move {
+            let watch = crate::transfers::watch(format!("down:{}", f.id));
+            let bytes = nook_core::files::open_file_with(&server, &room, &f.id, &f.key, f.size, f.chunk, watch.told()).await?;
+            let path = unused_path(&dirs::download_dir().unwrap_or_else(std::env::temp_dir), &safe_name(&f.name));
+            if let Err(e) = tokio::fs::write(&path, bytes).await {
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(format!("It could not be saved: {e}."));
+            }
+            Ok(path)
+        });
+        self.downloads.insert(id.clone(), Download::Going(work.abort_handle()));
+        cx.notify();
+        let awake = crate::keep_awake::hold();
         cx.spawn(async move |this, cx| {
-            let got = work.await.map_err(|e| e.to_string()).and_then(|r| r);
-            let place = match got {
-                Ok(bytes) => {
-                    let path = if save {
-                        let dir = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
-                        unused_path(&dir, &name)
-                    } else {
-                        let dir = std::env::temp_dir().join("Nook").join(&id);
-                        let _ = std::fs::create_dir_all(&dir);
-                        dir.join(&name)
-                    };
-                    std::fs::write(&path, bytes).map(|_| path).map_err(|e| e.to_string())
-                }
-                Err(e) => Err(e),
+            let got = match work.await {
+                // Called off: the card is as it was.
+                Err(e) if e.is_cancelled() => return,
+                Err(e) => Err(e.to_string()),
+                Ok(got) => got,
             };
-            let _ = this.update(cx, |this, cx| match place {
-                Ok(path) => {
-                    if save {
+            drop(awake);
+            let _ = this.update(cx, |this, cx| {
+                let now = match got {
+                    Ok(path) => {
                         this.say(format!("Saved to {}", path.display()), cx);
-                        cx.reveal_path(&path);
-                    } else {
-                        cx.open_with_system(&path);
+                        if reveal {
+                            cx.reveal_path(&path);
+                        }
+                        Download::Done(path)
                     }
-                }
-                Err(why) => this.say(format!("Could not open it: {why}"), cx),
+                    Err(why) => {
+                        this.say(format!("The file was not saved. {why}"), cx);
+                        Download::Failed
+                    }
+                };
+                this.downloads.insert(id, now);
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn stop_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(Download::Going(task)) = self.downloads.remove(id) {
+            task.abort();
+        }
+        cx.notify();
     }
 
     /// Puts something from the web in the Downloads folder, and shows it there.
@@ -1288,6 +1478,30 @@ fn head_button(id: &'static str, name: &'static str, cx: &App) -> gpui::Stateful
         .child(icon(name, 20., t.text_secondary))
 }
 
+/// A label of who reacted names this many, then how many more.
+const REACTED_NAMES_MAX: usize = 12;
+
+/// The names of who reacted, you first, as "You, Ada and Grace".
+fn who_reacted<'a>(who: impl IntoIterator<Item = &'a String>, row: &RowContext) -> String {
+    let (me, others): (Vec<&String>, Vec<&String>) = who.into_iter().partition(|k| **k == row.me);
+    let mut names: Vec<String> = me.iter().map(|_| "You".to_string()).collect();
+    names.extend(others.into_iter().map(|key| row.names.iter().find(|(k, _)| k == key).map(|(_, n)| n.clone()).unwrap_or_else(|| key.chars().take(8).collect())));
+    listed(names)
+}
+
+fn listed(mut names: Vec<String>) -> String {
+    if names.len() > REACTED_NAMES_MAX {
+        let more = names.len() - REACTED_NAMES_MAX;
+        names.truncate(REACTED_NAMES_MAX);
+        names.push(format!("{more} more"));
+    }
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((only, _)) => only.clone(),
+        None => String::new(),
+    }
+}
+
 /// The first web address in some text.
 fn first_link(text: &str) -> Option<String> {
     nook_core::pictures::links(text).into_iter().map(|(a, b)| text[a..b].to_string()).find(|l| l.starts_with("https://") || l.starts_with("http://"))
@@ -1365,6 +1579,65 @@ fn webp_size(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// A file name safe to write: no folders, nothing Windows refuses.
+/// A waiting file's picture, or a page when it has none.
+fn face_of(f: &Pending, t: &Theme) -> AnyElement {
+    match f.preview.clone() {
+        Some(preview) => img(gpui::ImageSource::Image(preview)).flex_none().size(px(44.)).rounded(px(8.)).object_fit(ObjectFit::Cover).into_any_element(),
+        None => div().flex_none().size(px(44.)).rounded(px(8.)).bg(t.surface_2).flex().items_center().justify_center().child(icon("file", 20., t.text_secondary)).into_any_element(),
+    }
+}
+
+/// Over a picture that is coming: how far it is.
+fn on_its_way(along: crate::transfers::Along, width: f32) -> gpui::Div {
+    let words = if width < 200. { along.percent().unwrap_or_else(|| "…".into()) } else { along.words() };
+    div().absolute().inset_0().flex().items_center().justify_center().child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(12.))
+            .bg(gpui::black().opacity(0.6))
+            .text_color(gpui::white())
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .child(words)
+            .when(width >= 200., |d| d.child(progress(along.part(), gpui::white(), gpui::white().opacity(0.25)))),
+    )
+}
+
+/// In place of a picture that did not come. A click on it asks again.
+/// A picture that came, of a kind that is not drawn here. A click opens the page to save it.
+fn cannot_show(width: f32, name: &str, t: &Theme) -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .text_size(px(12.))
+        .text_color(t.text_muted)
+        .child(icon("file", 18., t.text_secondary))
+        .when(width >= 120., |d| d.child(div().max_w_full().truncate().text_color(t.text_secondary).child(name.to_string())).child("Click to save it"))
+}
+
+fn did_not_come(width: f32, t: &Theme) -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(t.text_muted)
+        .child(icon("refresh", 18., t.text_secondary))
+        .when(width >= 120., |d| d.child("Did not load").child(div().text_color(t.text_secondary).child("Click to try again")))
+}
+
 fn safe_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect();
     let cleaned = cleaned.trim().trim_matches('.').to_string();
@@ -1392,6 +1665,15 @@ fn f_is_voice(f: &nook_core::clean::Attachment) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_read_as_a_list() {
+        let some = |n: usize| (0..n).map(|i| format!("P{i}")).collect::<Vec<_>>();
+        assert_eq!(listed(some(1)), "P0");
+        assert_eq!(listed(some(2)), "P0 and P1");
+        assert_eq!(listed(some(3)), "P0, P1 and P2");
+        assert!(listed(some(15)).ends_with("P11 and 3 more"));
+    }
 
     #[test]
     fn room_round_the_names() {

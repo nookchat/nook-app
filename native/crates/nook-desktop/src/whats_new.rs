@@ -108,6 +108,41 @@ fn day_of(id: &str) -> String {
     }
 }
 
+/// The newest few, the newest first.
+pub fn newest(n: usize) -> Vec<Entry> {
+    CHANGELOG.iter().take(n).cloned().collect()
+}
+
+/// What came with each update, one under the other.
+pub fn entries(entries: &[Entry], cx: &gpui::App) -> gpui::Div {
+    let t = theme(cx);
+    let mut list = div().flex().flex_col().gap(px(18.));
+    for entry in entries {
+        let mut items = div().flex().flex_col().gap(px(6.));
+        for item in &entry.items {
+            items = items.child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .text_size(px(14.))
+                    .text_color(t.text_secondary)
+                    .child(div().flex_none().mt(px(9.)).size(px(5.)).rounded_full().bg(t.accent))
+                    .child(div().flex_1().min_w_0().child(item.clone())),
+            );
+        }
+        list = list.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child(day_of(&entry.id)))
+                .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(17.)).child(entry.title.clone()))
+                .child(items),
+        );
+    }
+    list
+}
+
 impl NookApp {
     /// After the start, once the app has settled: what came with the update, if anything did.
     pub fn whats_new_after_start(&mut self, cx: &mut Context<Self>) {
@@ -146,30 +181,7 @@ impl NookApp {
         }
         let w = self.whats_new.as_ref()?;
         let t = theme(cx);
-        let mut list = div().id("whats-new-list").flex().flex_col().gap(px(18.)).max_h(px(440.)).overflow_y_scroll();
-        for entry in &w.entries {
-            let mut items = div().flex().flex_col().gap(px(6.));
-            for item in &entry.items {
-                items = items.child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .text_size(px(14.))
-                        .text_color(t.text_secondary)
-                        .child(div().flex_none().mt(px(9.)).size(px(5.)).rounded_full().bg(t.accent))
-                        .child(div().flex_1().min_w_0().child(item.clone())),
-                );
-            }
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(t.text_muted).child(day_of(&entry.id)))
-                    .child(div().font_family(DISPLAY).font_weight(FontWeight::BOLD).text_size(px(17.)).child(entry.title.clone()))
-                    .child(items),
-            );
-        }
+        let list = entries(&w.entries, cx).id("whats-new-list").max_h(px(440.)).overflow_y_scroll();
         let card = div()
             .id("whats-new")
             .w(px(520.))

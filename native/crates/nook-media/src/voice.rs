@@ -34,6 +34,9 @@ use crate::link::{self, Ice};
 const MAX_CALLS: usize = 48;
 const RETRY_MS: u64 = 5000;
 const STALE_CALL: Duration = Duration::from_secs(8);
+/// Addresses wait this long for the call they are for, from no more people than this.
+const EARLY_FOR: Duration = Duration::from_secs(20);
+const MOST_EARLY: usize = 64;
 
 static VOICES: Lazy<Mutex<HashMap<String, Arc<Voice>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -76,9 +79,39 @@ struct State {
     calls: HashMap<String, Arc<Call>>,
     failed: HashSet<String>,
     retry: Option<JoinHandle<()>>,
-    ice: Option<Ice>,
+    ice: Option<(Ice, Instant)>,
+    early: Early,
     /// Sessions in voice that say their camera is on.
     filming: HashSet<String>,
+}
+
+/// The addresses somebody can be reached at that come before there is a call to give them to: they
+/// can overtake the offer they belong to, and answering an offer takes a moment. Without them the
+/// two sides find each other late, or not at all.
+#[derive(Default)]
+struct Early {
+    held: HashMap<String, (Instant, Vec<RTCIceCandidateInit>)>,
+    /// Whose offer is being answered: what they send is for that call, not for one before it.
+    answering: HashSet<String>,
+}
+
+impl Early {
+    fn hold(&mut self, peer: &str, candidate: RTCIceCandidateInit) {
+        self.held.retain(|_, (since, _)| since.elapsed() < EARLY_FOR);
+        if !self.held.contains_key(peer) && self.held.len() >= MOST_EARLY {
+            return;
+        }
+        let (_, list) = self.held.entry(peer.to_string()).or_insert_with(|| (Instant::now(), Vec::new()));
+        if list.len() < MOST_EARLY {
+            list.push(candidate);
+        }
+    }
+
+    /// The call is there: what waited for it.
+    fn take(&mut self, peer: &str) -> Vec<RTCIceCandidateInit> {
+        self.answering.remove(peer);
+        self.held.remove(peer).filter(|(since, _)| since.elapsed() < EARLY_FOR).map(|(_, list)| list).unwrap_or_default()
+    }
 }
 
 pub struct Voice {
@@ -106,6 +139,8 @@ struct Call {
     picture: Arc<Mutex<Option<crate::screen::Picture>>>,
     remote_set: AtomicBool,
     pending: Mutex<Vec<RTCIceCandidateInit>>,
+    /// Our own addresses, held until the offer or answer they belong to has gone. None after.
+    unsent: Mutex<Option<Vec<Value>>>,
     live: AtomicBool,
     started: Instant,
     closed: AtomicBool,
@@ -134,8 +169,13 @@ impl Call {
         });
     }
 
+    /// The other side is known: their addresses can be used, the ones that waited first.
     async fn drain(&self) {
-        let waiting: Vec<RTCIceCandidateInit> = std::mem::take(&mut *self.pending.lock());
+        let waiting: Vec<RTCIceCandidateInit> = {
+            let mut pending = self.pending.lock();
+            self.remote_set.store(true, Ordering::SeqCst);
+            std::mem::take(&mut *pending)
+        };
         for candidate in waiting {
             let _ = self.pc.add_ice_candidate(candidate).await;
         }
@@ -159,9 +199,13 @@ impl Handler {
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for Handler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
-        let Some((voice, _)) = self.call() else { return };
+        let Some((voice, call)) = self.call() else { return };
         let Ok(init) = event.candidate.to_json() else { return };
         let Ok(data) = serde_json::to_value(&init) else { return };
+        if let Some(unsent) = call.unsent.lock().as_mut() {
+            unsent.push(data);
+            return;
+        }
         voice.send("vice", &self.peer, data);
     }
 
@@ -471,13 +515,43 @@ impl Voice {
     }
 
     async fn ice(&self) -> Ice {
-        if let Some(ice) = self.state.lock().ice.clone() {
+        let held = self.state.lock().ice.clone();
+        if let Some((ice, _)) = held.as_ref().filter(|(_, since)| since.elapsed() < link::ICE_FRESH) {
+            return ice.clone();
+        }
+        if let Some(ice) = self.refresh_ice().await {
             return ice;
         }
+        // Old ones may still do, and are better than none.
+        held.map(|(ice, _)| ice).unwrap_or_else(|| link::without_answer(&self.space().map(|s| s.server.clone()).unwrap_or_default()))
+    }
+
+    /// No answer is not kept, so the next call asks again.
+    async fn refresh_ice(&self) -> Option<Ice> {
         let server = self.space().map(|s| s.server.clone()).unwrap_or_default();
-        let ice = link::fetch_ice(&server).await;
-        self.state.lock().ice = Some(ice.clone());
-        ice
+        let ice = link::fetch_ice(&server).await?;
+        self.state.lock().ice = Some((ice.clone(), Instant::now()));
+        Some(ice)
+    }
+
+    /// Asked for ahead of the first call, and again before it is old, so no call waits for it.
+    fn keep_ice(&self) {
+        if self.state.lock().ice.as_ref().is_some_and(|(_, since)| since.elapsed() < link::ICE_FRESH) {
+            return;
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        rt::spawn(async move {
+            let _ = me.refresh_ice().await;
+        });
+    }
+
+    /// Sends an offer or answer, then the addresses that waited for it.
+    fn say(&self, kind: &str, call: &Call, data: Value) {
+        self.send(kind, &call.peer, data);
+        let waited = call.unsent.lock().take().unwrap_or_default();
+        for candidate in waited {
+            self.send("vice", &call.peer, candidate);
+        }
     }
 
     async fn new_call(&self, peer: &str) -> anyhow::Result<Arc<Call>> {
@@ -520,6 +594,7 @@ impl Voice {
             picture: Arc::new(Mutex::new(None)),
             remote_set: AtomicBool::new(false),
             pending: Mutex::new(Vec::new()),
+            unsent: Mutex::new(Some(Vec::new())),
             live: AtomicBool::new(false),
             started: Instant::now(),
             closed: AtomicBool::new(false),
@@ -624,15 +699,17 @@ impl Voice {
         let offer = call.pc.create_offer(None).await?;
         call.pc.set_local_description(offer).await?;
         let sdp = call.pc.local_description().await.map(|d| d.sdp).unwrap_or_default();
-        self.send("voffer", peer, json!({ "sdp": link::ask_for_best_sound(&sdp), "type": "offer" }));
+        self.say("voffer", &call, json!({ "sdp": link::ask_for_best_sound(&sdp), "type": "offer" }));
         Ok(())
     }
 
     async fn answer(&self, peer: &str, sdp: String) -> anyhow::Result<()> {
-        let call = self.new_call(peer).await?;
+        let call = self.new_call(peer).await;
+        let early = self.state.lock().early.take(peer);
+        let call = call?;
+        call.pending.lock().extend(early);
         let has_video = sdp.contains("m=video");
         call.pc.set_remote_description(RTCSessionDescription::offer(sdp)?).await?;
-        call.remote_set.store(true, Ordering::SeqCst);
         call.drain().await;
         let sender = call.pc.add_track(call.track.clone() as Arc<dyn TrackLocal>).await?;
         *call.sender.lock() = Some(sender);
@@ -646,7 +723,7 @@ impl Voice {
         let answer = call.pc.create_answer(None).await?;
         call.pc.set_local_description(answer).await?;
         let sdp = call.pc.local_description().await.map(|d| d.sdp).unwrap_or_default();
-        self.send("vanswer", peer, json!({ "sdp": link::ask_for_best_sound(&sdp), "type": "answer" }));
+        self.say("vanswer", &call, json!({ "sdp": link::ask_for_best_sound(&sdp), "type": "answer" }));
         Ok(())
     }
 
@@ -718,6 +795,8 @@ impl VoiceLink for Voice {
                 }
                 let Some(sdp) = env.data_object().get("sdp").and_then(Value::as_str).map(str::to_string) else { return };
                 let (Some(me), peer) = (self.me.upgrade(), env.from.clone()) else { return };
+                // From here on their addresses are for the call being made.
+                self.state.lock().early.answering.insert(peer.clone());
                 rt::spawn(async move {
                     if let Err(err) = me.answer(&peer, sdp).await {
                         log::warn!("voice: could not answer {peer}: {err}");
@@ -734,17 +813,29 @@ impl VoiceLink for Voice {
                         log::warn!("voice: their answer did not take: {err}");
                         return;
                     }
-                    call.remote_set.store(true, Ordering::SeqCst);
                     call.drain().await;
                 });
             }
             "vice" => {
-                let Some(call) = self.state.lock().calls.get(&env.from).cloned() else { return };
                 let Some(data) = env.data.clone() else { return };
                 let Ok(candidate) = serde_json::from_value::<RTCIceCandidateInit>(data) else { return };
-                if !call.remote_set.load(Ordering::SeqCst) {
-                    call.pending.lock().push(candidate);
-                    return;
+                let call = {
+                    let mut state = self.state.lock();
+                    if state.channel.is_none() {
+                        return;
+                    }
+                    let answering = state.early.answering.contains(&env.from);
+                    match state.calls.get(&env.from).filter(|_| !answering).cloned() {
+                        Some(call) => call,
+                        None => return state.early.hold(&env.from, candidate),
+                    }
+                };
+                {
+                    let mut pending = call.pending.lock();
+                    if !call.remote_set.load(Ordering::SeqCst) {
+                        pending.push(candidate);
+                        return;
+                    }
                 }
                 rt::spawn(async move {
                     let _ = call.pc.add_ice_candidate(candidate).await;
@@ -843,6 +934,8 @@ impl VoiceLink for Voice {
                 call.close();
             }
         }
+        // While the sound opens.
+        self.keep_ice();
         let engine = audio::start()?;
         engine.set_muted(false);
         engine.set_deaf(false);
@@ -859,6 +952,7 @@ impl VoiceLink for Voice {
                     loop {
                         rt::sleep(RETRY_MS).await;
                         let Some(me) = me.upgrade() else { break };
+                        me.keep_ice();
                         me.retry();
                     }
                 }));
@@ -875,5 +969,41 @@ impl VoiceLink for Voice {
         let mut out = self.announce_fields();
         out.extend(self.screens.extras());
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(address: &str) -> RTCIceCandidateInit {
+        RTCIceCandidateInit { candidate: address.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn addresses_that_come_early_wait_for_their_call() {
+        let mut early = Early::default();
+        early.hold("ann", at("one"));
+        early.answering.insert("ann".into());
+        early.hold("ann", at("two"));
+        early.hold("bob", at("other"));
+        let got: Vec<String> = early.take("ann").into_iter().map(|c| c.candidate).collect();
+        assert_eq!(got, ["one", "two"]);
+        assert!(!early.answering.contains("ann"));
+        assert!(early.take("ann").is_empty(), "only once");
+        assert_eq!(early.take("bob").len(), 1);
+    }
+
+    #[test]
+    fn nobody_can_fill_the_waiting_room() {
+        let mut early = Early::default();
+        for i in 0..200 {
+            early.hold("ann", at("again"));
+            early.hold(&format!("person {i}"), at("one"));
+        }
+        assert_eq!(early.held.len(), MOST_EARLY);
+        assert_eq!(early.take("ann").len(), MOST_EARLY);
+        early.held.insert("old".into(), (Instant::now() - EARLY_FOR, vec![at("gone")]));
+        assert!(early.take("old").is_empty());
     }
 }

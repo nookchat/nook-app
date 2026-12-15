@@ -76,8 +76,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            args: --mac dmg --x64 --arm64
           - os: windows-latest
             args: --win --x64
           - os: ubuntu-latest
@@ -102,6 +100,37 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder ${{ matrix.args }} --publish never
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nook-${{ runner.os }}
+          path: |
+            desktop/release/Nook-*
+            desktop/release/latest*.yml
+          if-no-files-found: error
+
+  # On its own, so a release does not wait for a Mac that never comes.
+  build-mac:
+    needs: prepare
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - name: Build
+        # No signing certificate here: macOS gets the ad hoc signature the config asks for.
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac dmg --x64 --arm64 --publish never
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nook-${{ runner.os }}
@@ -235,9 +264,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [prepare, build, native, native-mac, native-linux]
-    # A Mac or Linux build of the native app that fails leaves that one on the last version; it
-    # does not hold back the rest.
+    needs: [prepare, build, build-mac, native, native-mac, native-linux]
+    # A Mac build, or a Linux build of the native app, that fails leaves that one on the last
+    # version; it does not hold back the rest.
     if: ${{ !cancelled() && needs.prepare.outputs.publish == 'true' && needs.build.result == 'success' && needs.native.result == 'success' }}
     runs-on: ubuntu-latest
     # The one job that writes the release. It runs no build tools: only the builds, as made.
@@ -256,6 +285,29 @@ jobs:
         run: |
           shopt -s nullglob
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" builds/Nook-* builds/latest*.yml --clobber
+      # The page of the newest release is where people get the apps. With no Mac build of this version
+      # it has the last one's. Not Nook-Native-mac.zip: the native app would take that for an update.
+      - name: The last Mac apps, where there are none of this version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          shopt -s nullglob
+          last="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
+          if [ -z "$last" ] || [ "$last" = "$TAG" ]; then exit 0; fi
+          mkdir -p last
+          desktop=(builds/Nook-*-mac-*.dmg)
+          native=(builds/Nook-Native-mac.dmg)
+          if [ ${#desktop[@]} -eq 0 ]; then
+            echo "::warning::No Mac build of the desktop app. The release has the one of $last."
+            gh release download "$last" -R "$GITHUB_REPOSITORY" -D last -p 'Nook-*-mac-*.dmg' || true
+          fi
+          if [ ! -e "${native[0]}" ]; then
+            echo "::warning::No Mac build of the native app. The release has the one of $last."
+            gh release download "$last" -R "$GITHUB_REPOSITORY" -D last -p 'Nook-Native-mac.dmg' || true
+          fi
+          found=(last/*)
+          if [ ${#found[@]} -gt 0 ]; then gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "${found[@]}" --clobber; fi
       - name: SHA256SUMS.txt, then publish
         env:
           GH_TOKEN: ${{ github.token }}

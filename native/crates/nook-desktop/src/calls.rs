@@ -196,6 +196,7 @@ impl NookApp {
                         .cursor_pointer()
                         .when(muted, |d| d.bg(t.danger.opacity(0.16)))
                         .hover(move |s| s.bg(t.hover()))
+                        .tooltip(crate::emoji::gpui_tooltip(if muted { "Unmute" } else { "Mute" }))
                         .child(icon(if muted { "mic-off" } else { "mic" }, 16., if muted { t.danger } else { t.text_secondary }))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
                 )
@@ -210,6 +211,7 @@ impl NookApp {
                         .justify_center()
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.85))
+                        .tooltip(crate::emoji::gpui_tooltip("Hang up"))
                         .child(icon("phone-off", 16., t.surface_0))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             end.end_call("");

@@ -157,8 +157,15 @@ fn mine_path(room: &str) -> PathBuf {
     store().sub_dir("rooms").join(format!("{room}.mine"))
 }
 
+/// Copies made before this one may lack lines this device wrote: the server never sent them back,
+/// and the next line's number covered theirs. Such a copy is made again, once.
+const COPY_VERSION: i64 = 2;
+
 pub fn read_room(room: &str) -> Option<RoomCopy> {
     let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(room_meta_path(room)).ok()?).ok()?;
+    if meta.get("v")?.as_i64()? != COPY_VERSION {
+        return None;
+    }
     let server = meta.get("server")?.as_str()?.to_string();
     let at = meta.get("at")?.as_i64()?;
     let count = meta.get("count")?.as_u64()? as usize;
@@ -200,7 +207,7 @@ pub fn write_room(room: &str, server: &str, from: usize, lines: &[String], at: i
     if file.write_all(text.as_bytes()).is_err() {
         return;
     }
-    let meta = serde_json::json!({ "server": server, "at": at, "count": from + lines.len() });
+    let meta = serde_json::json!({ "server": server, "at": at, "count": from + lines.len(), "v": COPY_VERSION });
     let _ = std::fs::write(room_meta_path(room), meta.to_string());
 }
 

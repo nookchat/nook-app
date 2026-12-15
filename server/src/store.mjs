@@ -54,7 +54,7 @@ export async function mayWrite(room, token) {
   return sameHash(held, hash)
 }
 
-export function append(room, lines, origin = '', writer = null) {
+export function append(room, lines, origin = '') {
   return exclusive(room, async () => {
     if (lines.length === 0) return []
     const hashes = lines.map(sha256)
@@ -88,7 +88,7 @@ export function append(room, lines, origin = '', writer = null) {
     } finally {
       client.release()
     }
-    if (fresh.length) kept.emit('lines', room, fresh, writer)
+    if (fresh.length) kept.emit('lines', room, fresh)
     return fresh
   })
 }
@@ -150,13 +150,14 @@ export async function person(id) {
 
 // The newest `updated` wins, so two servers that each took a write agree on one.
 export function putPerson(id, token, blob) {
-  const updated = Date.now()
+  let updated = Date.now()
   return exclusive(`person:${id}`, async () => {
     const hash = sha256(token)
     const { rows } = await pool.query('select token_hash, updated from people where id = $1', [id])
     if (rows[0]) {
       if (!sameHash(rows[0].token_hash, hash)) return false
-      if (updated <= rows[0].updated) return true
+      // The newest wins even when the one held came from a peer whose clock is ahead.
+      updated = Math.max(updated, rows[0].updated + 1)
       await pool.query(
         `update people set blob = $2, updated = $3, change = nextval('people_change_seq') where id = $1`,
         [id, blob, updated],

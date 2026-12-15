@@ -20,6 +20,7 @@ import { logOutHere } from './log-out'
 import { deleteAccount } from './delete-account'
 import { gameCard } from './game-card'
 import { songCard } from './song-card'
+import { records } from '../net/vault'
 import { lastBackup, showBackup, showLinkCode } from './link-device'
 import { enterLinkCode, signInCard } from './sign-in'
 import { paintFolders } from './recordings'
@@ -68,9 +69,10 @@ export function settingsView(actions: SettingsActions): HTMLElement {
   sayBackup()
 
   const logOut = async (): Promise<void> => {
-    const about = lastBackup()
-      ? 'Nook forgets you in this browser: your key, your spaces and your settings. To come back, choose “I have an account”, then link from another device or use your backup file.'
-      : 'Nook forgets you in this browser: your key, your spaces and your settings. You have not saved a backup here. If no other device is linked to you, you lose this account and its spaces for good.'
+    const ways = [lastBackup() ? 'your backup file' : '', records('recovery').length ? 'your recovery key' : '', records('passkey').length ? 'your passkey' : ''].filter(Boolean)
+    const about = ways.length
+      ? `Nook forgets you in this browser: your key, your spaces and your settings. To come back, choose “I have an account”, then link from another device or use ${ways.join(' or ')}.`
+      : 'Nook forgets you in this browser: your key, your spaces and your settings. You have no backup, recovery key or passkey from here. If no other device is linked to you, you lose this account and its spaces for good.'
     if (await confirmDanger('Log out of Nook?', about, 'Log out')) await logOutHere()
   }
 
@@ -440,7 +442,7 @@ export function settingsView(actions: SettingsActions): HTMLElement {
             note('Use Nook on your phone or another computer, with the same spaces and messages.'),
             h('div', { class: 'row wrap' }, [
               h('button', { text: 'Link a device', on: { click: () => showLinkCode() } }),
-              h('button', { class: 'ghost', text: 'Enter a code', on: { click: () => enterLinkCode() } }),
+              h('button', { class: 'ghost', text: 'Be another account here', on: { click: () => enterLinkCode() } }),
             ]),
           ),
           signInCard(),

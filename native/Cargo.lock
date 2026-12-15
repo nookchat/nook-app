@@ -4054,13 +4054,14 @@ dependencies = [
 
 [[package]]
 name = "nook-core"
-version = "0.3.36"
+version = "0.3.42"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "dirs 5.0.1",
  "futures-util",
  "hex",
+ "hkdf 0.12.4",
  "hmac 0.12.1",
  "indexmap",
  "k256",
@@ -4084,7 +4085,7 @@ dependencies = [
 
 [[package]]
 name = "nook-desktop"
-version = "0.3.36"
+version = "0.3.42"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4102,6 +4103,7 @@ dependencies = [
  "nook-media",
  "once_cell",
  "parking_lot",
+ "qrcode",
  "raw-window-handle",
  "regex",
  "reqwest",
@@ -4118,7 +4120,7 @@ dependencies = [
 
 [[package]]
 name = "nook-media"
-version = "0.3.36"
+version = "0.3.42"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5147,7 +5149,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -5187,6 +5189,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

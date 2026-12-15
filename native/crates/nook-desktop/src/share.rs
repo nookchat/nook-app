@@ -121,7 +121,7 @@ impl NookApp {
             let target = choice.target;
             let (w, h) = if wide { (246., 138.) } else { (160., 90.) };
             let shown: AnyElement = match picture {
-                Some(image) => img(ImageSource::Render(image)).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                Some(image) => img(ImageSource::Render(image)).absolute().top_0().left_0().size_full().object_fit(ObjectFit::Contain).into_any_element(),
                 None => div()
                     .size_full()
                     .flex()
@@ -142,6 +142,7 @@ impl NookApp {
                 .hover(|s| s.bg(t.text_primary.opacity(0.06)))
                 .child(
                     div()
+                        .relative()
                         .w(px(w))
                         .h(px(h))
                         .rounded(px(8.))

@@ -24,7 +24,7 @@ async function returning(seen) {
   return page
 }
 
-const entries = (page) => page.$$eval('.whats-new-entry', (els) => els.length)
+const entries = (page) => page.$$eval('.whats-new .whats-new-entry', (els) => els.length)
 
 try {
   const later = await returning('2026-09-30')
@@ -40,7 +40,7 @@ try {
   check('and it does not come again for the same update', !(await later.$('.whats-new')), newest)
 
   await openSettingsTab(later, 'about')
-  await later.click('button:has-text("See what’s new")')
+  await later.click('button:has-text("See every update")')
   await later.waitForSelector('.whats-new')
   const all = await entries(later)
   check('Settings, About shows every update', all >= 5, String(all))

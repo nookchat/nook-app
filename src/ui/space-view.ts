@@ -3115,19 +3115,10 @@ export class SpaceView {
           await this.setRole(key, 'kicked')
         },
         ban: (key) => this.ban(key),
-        invitesClosed: this.chat?.log.invitesClosed() ?? false,
         rename: () => this.renameSpace(),
         setPicture: (file) => this.setSpacePicture(file),
         reset: () => this.resetSpace(),
         remove: () => this.deleteSpace(),
-        removed: [...(this.chat?.roles() ?? new Map<string, string>())]
-          .filter(([key, role]) => role === 'kicked' && this.chat?.authority().mayRemove(this.chat.me, key))
-          .map(([key]) => ({
-            key,
-            name: this.chat?.nameOf(key) || shortKey(key),
-            banned: this.chat?.authority().isBanned(key) ?? false,
-            restore: () => void this.setRole(key, 'member'),
-          })),
         start,
         back: () => this.closeSettings(),
       }),

@@ -65,7 +65,7 @@ try {
   const url = await alice.evaluate(() => navigator.clipboard.readText())
   check('a new webhook copies its link', /\/api\/webhooks\/[1-9][0-9]{17}\/[A-Za-z0-9_-]{150,}$/.test(url), url.slice(0, 60))
   await alice.screenshot({ path: 'test-output/webhooks-settings.png' })
-  await alice.click('.settings-close')
+  await alice.click('.settings-close:visible')
   await alice.waitForSelector(BOX)
 
   // Posted as Discord takes it, with ?wait=true for the message back.
@@ -89,7 +89,7 @@ try {
   await openSpaceSettings(alice, 'members')
   const members = await alice.locator('.member-row').allTextContents()
   check('a webhook is not a member', members.length === 2 && !members.some((m) => m.includes('GitHub')), members.join(' | '))
-  await alice.click('.settings-close')
+  await alice.click('.settings-close:visible')
   await alice.waitForSelector(BOX)
 
   // Without wait, and as a form: both are what Discord takes.
@@ -152,7 +152,7 @@ try {
   const warned = await poll(async () => (await alice.locator('.hook-warning').count()) === 1, 15_000)
   check('the webhooks page says it stopped, at the top', warned)
   await alice.screenshot({ path: 'test-output/webhooks-stopped.png' })
-  await alice.click('.settings-close')
+  await alice.click('.settings-close:visible')
   await alice.waitForSelector(BOX)
   await wait(2100)
   await send(url, { content: 'after the removal' })
@@ -165,7 +165,7 @@ try {
   await poll(async () => (await alice.locator('.hook-warning').count()) === 0, 10_000)
   const fresh = await alice.evaluate(() => navigator.clipboard.readText())
   check('a stopped webhook gets a new link', fresh !== url && fresh.includes('/api/webhooks/'))
-  await alice.click('.settings-close')
+  await alice.click('.settings-close:visible')
   await alice.waitForSelector(BOX)
   await send(fresh, { content: 'back again' })
   check('and the new link posts', await poll(async () => (await lines(alice, 'back again')) === 1, 15_000))

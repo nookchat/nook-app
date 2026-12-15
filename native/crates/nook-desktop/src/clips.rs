@@ -317,6 +317,7 @@ impl NookApp {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(t.hover()))
+            .tooltip(crate::emoji::gpui_tooltip("Close"))
             .child(icon("close", 18., t.text_secondary))
             .on_click(cx.listener(|this, _, _, cx| this.close_clips(cx)));
         let body = if self.recording_clips.trim.is_some() { self.render_trim(window, cx) } else { self.render_recording_list(cx) };
@@ -331,6 +332,7 @@ impl NookApp {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.hover()))
+                .tooltip(crate::emoji::gpui_tooltip("Back to your recordings"))
                 .child(icon("chevron-left", 18., t.text_secondary))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.recording_clips.trim = None;
@@ -569,6 +571,7 @@ impl NookApp {
                         .justify_center()
                         .cursor_pointer()
                         .hover(move |s| s.bg(t.hover()))
+                        .tooltip(crate::emoji::gpui_tooltip(if playing { "Pause" } else { "Play" }))
                         .child(icon(if playing { "pause" } else { "play" }, 17., t.text_primary))
                         .on_click(cx.listener(|this, _, _, cx| this.play_part(cx))),
                 )

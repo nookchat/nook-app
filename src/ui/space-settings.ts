@@ -17,9 +17,6 @@ export interface SpaceSettingsActions {
   setPicture(file: File | null): Promise<void>
   reset(): Promise<void>
   remove(): Promise<void>
-  removed: { key: string; name: string; banned: boolean; restore(): void }[]
-  /** Somebody was banned, so only invites made since then let a new person in. */
-  invitesClosed: boolean
   /** Everybody in the space, as it is now. */
   members(): MemberRow[]
   setLevel(key: string, level: string): Promise<void>
@@ -396,17 +393,17 @@ function membersList(actions: SpaceSettingsActions): HTMLElement {
         pick.addEventListener('change', () => void actions.setLevel(m.key, pick.value).then(draw))
         level = pick
       } else {
-        level = h('span', { class: 'tiny faint', text: m.level.name })
+        level = h('span', { class: 'tiny faint member-level-fixed', text: m.level.name })
       }
       list.append(
         h('div', { class: 'action-row member-row' }, [
           h('div', { class: 'row grow member-who' }, [avatarOf(m.key, m.name, m.picture, 28), name]),
           m.mayRemove
             ? h('button', { class: 'ghost small danger', text: 'Remove', on: { click: () => void actions.kick(m.key).then(draw) } })
-            : null,
+            : h('span'),
           m.mayRemove
             ? h('button', { class: 'ghost small danger', text: 'Ban', on: { click: () => void actions.ban(m.key).then(draw) } })
-            : null,
+            : h('span'),
           level,
         ]),
       )
@@ -507,50 +504,6 @@ export function spaceTabs(actions: SpaceSettingsActions): SettingsTab[] {
         h('div', { class: 'stack settings-stack' }, [
           card('Levels', actions.levels()),
         ]),
-    })
-  }
-  if (actions.can.remove) {
-    tabs.push({
-      id: 'removed',
-      label: 'Removed people',
-      icon: 'shield',
-      group: 'People',
-      build: () => {
-        const list = h('div', { class: 'action-list' })
-        for (const p of actions.removed) {
-          const row = h('div', { class: 'action-row' }, [
-            h('span', { class: 'switch-label truncate', text: p.name }),
-            p.banned ? h('span', { class: 'tiny faint', text: 'Banned' }) : null,
-            h('button', {
-              class: 'small',
-              text: p.banned ? 'Unban' : 'Let back in',
-              on: {
-                click: () => {
-                  p.restore()
-                  row.remove()
-                  if (list.childElementCount === 0) list.replaceWith(note('Nobody is removed from this space.'))
-                },
-              },
-            }),
-          ])
-          list.append(row)
-        }
-        return h('div', { class: 'stack settings-stack' }, [
-          card(
-            'Removed people',
-            note(
-              'Remove: everything they write after it is ignored, and the space gets a new key. Ban: the same, and the old invite links stop letting new people in.',
-            ),
-            actions.removed.length ? list : note('Nobody is removed from this space.'),
-          ),
-          actions.invitesClosed
-            ? card(
-                'Invites',
-                note('Somebody was banned, so an old invite link lets nobody new in. Send a new link from Invite people.'),
-              )
-            : null,
-        ])
-      },
     })
   }
   if (actions.can.soundboard) {

@@ -1,8 +1,12 @@
 //! What every WebRTC connection here starts from: the codecs the web app speaks, its STUN
 //! servers or the ones a server hands out, and the sockets.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
 use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS};
 use rtc::rtp_transceiver::rtp_sender::{RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RtpCodecKind};
 use serde_json::Value;
@@ -13,6 +17,8 @@ use webrtc::peer_connection::{
 
 pub const OPUS_PT: u8 = 111;
 pub const H264_PT: u8 = 102;
+/// A server that has not named its relays by now is not waited for.
+const ANSWER: Duration = Duration::from_secs(4);
 
 pub fn opus_codec() -> RTCRtpCodec {
     RTCRtpCodec { mime_type: MIME_TYPE_OPUS.to_owned(), clock_rate: 48_000, channels: 2, sdp_fmtp_line: "minptime=10;useinbandfec=1".to_owned(), rtcp_feedback: vec![] }
@@ -73,10 +79,32 @@ fn default_ice() -> Vec<RTCIceServer> {
 
 /// The relays a server hands out, as the web app asks for them. A server with relays answers
 /// STUN too, and then nobody else hears where calls come from.
-pub async fn fetch_ice(server: &str) -> Ice {
+/// None when the server did not answer.
+pub async fn fetch_ice(server: &str) -> Option<Ice> {
+    let got = ask_ice(server).await;
+    if let Some(ice) = &got {
+        RELAY_ONLY.lock().insert(server.to_string(), ice.relay_only);
+    }
+    got
+}
+
+/// What to call with when the server does not answer. One that had every call go through its
+/// relays is taken at its word still: without them the call waits, it does not go around them.
+pub fn without_answer(server: &str) -> Ice {
+    Ice { servers: Vec::new(), relay_only: RELAY_ONLY.lock().get(server).copied().unwrap_or(false) }
+}
+
+static RELAY_ONLY: Lazy<Mutex<HashMap<String, bool>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// How long relays are used before they are asked for again: what they let in runs out.
+pub const ICE_FRESH: Duration = Duration::from_secs(30 * 60);
+
+async fn ask_ice(server: &str) -> Option<Ice> {
     let url = format!("{}/api/v1/ice", server.trim_end_matches('/'));
-    let Ok(bytes) = nook_core::files::fetch_bytes(&url, 64 * 1024).await else { return Ice::default() };
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return Ice::default() };
+    // A call waits for this: one without relays beats one that comes a minute late.
+    let asked = tokio::time::timeout(ANSWER, nook_core::files::fetch_bytes(&url, 64 * 1024)).await;
+    let Ok(Ok(bytes)) = asked else { return None };
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else { return None };
     let servers: Vec<RTCIceServer> = body
         .get("iceServers")
         .and_then(Value::as_array)
@@ -98,7 +126,7 @@ pub async fn fetch_ice(server: &str) -> Ice {
         })
         .unwrap_or_default();
     let relay_only = body.get("relayOnly").and_then(Value::as_bool).unwrap_or(false) && !servers.is_empty();
-    Ice { servers, relay_only }
+    Some(Ice { servers, relay_only })
 }
 
 pub async fn connection(handler: Arc<dyn PeerConnectionEventHandler>, ice: &Ice) -> anyhow::Result<Arc<dyn PeerConnection>> {

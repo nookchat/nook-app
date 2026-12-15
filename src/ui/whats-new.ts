@@ -20,7 +20,7 @@ function seen(): string | null {
   }
 }
 
-function markSeen(): void {
+export function markSeen(): void {
   try {
     if (CHANGELOG[0]) localStorage.setItem(SEEN_KEY, CHANGELOG[0].id)
   } catch {
@@ -68,6 +68,19 @@ function dayOf(id: string): string {
   return DAY.format(new Date(year, month - 1, day))
 }
 
+function entryOf(entry: ChangelogEntry): HTMLElement {
+  return h('section', { class: 'whats-new-entry' }, [
+    h('div', { class: 'whats-new-day', text: dayOf(entry.id) }),
+    h('h3', { class: 'whats-new-title', text: entry.title }),
+    h('ul', { class: 'whats-new-items' }, entry.items.map((item) => h('li', { text: item }))),
+  ])
+}
+
+/** The newest few, to read on the page in Settings, About. */
+export function newestChanges(most: number): HTMLElement {
+  return h('div', { class: 'stack' }, CHANGELOG.slice(0, most).map(entryOf))
+}
+
 function showWhatsNew(entries: ChangelogEntry[], about: string, more: boolean): void {
   if (entries.length === 0) return
   document.querySelector('.whats-new-scrim')?.remove()
@@ -81,17 +94,7 @@ function showWhatsNew(entries: ChangelogEntry[], about: string, more: boolean): 
     close()
   }
   const done = h('button', { class: 'primary', text: 'Got it', on: { click: close } })
-  const list = h(
-    'div',
-    { class: 'whats-new-list' },
-    entries.map((entry) =>
-      h('section', { class: 'whats-new-entry' }, [
-        h('div', { class: 'whats-new-day', text: dayOf(entry.id) }),
-        h('h3', { class: 'whats-new-title', text: entry.title }),
-        h('ul', { class: 'whats-new-items' }, entry.items.map((item) => h('li', { text: item }))),
-      ]),
-    ),
-  )
+  const list = h('div', { class: 'whats-new-list' }, entries.map(entryOf))
   const scrim = h('div', { class: 'scrim whats-new-scrim', on: { click: (ev) => ev.target === scrim && close() } }, [
     h('div', { class: 'modal whats-new', role: 'dialog', ariaLabel: 'What’s new in Nook' }, [
       h('div', { class: 'whats-new-head' }, [

@@ -25,12 +25,17 @@ async fn erase_everywhere() -> Result<(), String> {
         let book = book::book_for(server);
         tokio::spawn(async move { book.erase().await })
     }).collect();
+    // The sealed copies a recovery key opens go too.
+    let vaults: Vec<_> = nook_core::vault::records().into_iter().map(|record| tokio::spawn(async move { nook_core::vault::drop_vault(&record).await })).collect();
     let deadline = tokio::time::Instant::now() + SERVER_WAIT;
     let mut emptied = 0;
     for task in tasks {
         if let Ok(Ok(Ok(()))) = tokio::time::timeout_at(deadline, task).await {
             emptied += 1;
         }
+    }
+    for task in vaults {
+        let _ = tokio::time::timeout_at(deadline, task).await;
     }
     if !servers.is_empty() && emptied == 0 {
         return Err("No server could be reached. Check your connection and try again.".into());

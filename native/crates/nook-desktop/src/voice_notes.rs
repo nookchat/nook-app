@@ -216,8 +216,8 @@ impl NookApp {
     pub fn render_voice_bar(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let now = self.voice_notes.now.as_ref()?;
         let t = theme(cx);
-        let round = |id: &'static str, name: &'static str, bg: gpui::Hsla, fg: gpui::Hsla| {
-            div().id(id).flex_none().size(px(44.)).rounded(px(22.)).bg(bg).flex().items_center().justify_center().cursor_pointer().hover(|s| s.opacity(0.85)).child(icon(name, 18., fg))
+        let round = |id: &'static str, name: &'static str, label: &'static str, bg: gpui::Hsla, fg: gpui::Hsla| {
+            div().id(id).flex_none().size(px(44.)).rounded(px(22.)).bg(bg).flex().items_center().justify_center().cursor_pointer().hover(|s| s.opacity(0.85)).tooltip(crate::emoji::gpui_tooltip(label)).child(icon(name, 18., fg))
         };
         let track = |part: f32| {
             div()
@@ -238,6 +238,7 @@ impl NookApp {
                 .justify_center()
                 .cursor_pointer()
                 .hover(move |s| s.bg(t.surface_2))
+                .tooltip(crate::emoji::gpui_tooltip("Throw it away"))
                 .child(icon("trash", 19., t.text_muted))
                 .on_click(cx.listener(|this, _, _, cx| this.drop_voice_note(cx))),
         );
@@ -246,15 +247,15 @@ impl NookApp {
                 .child(div().flex_none().size(px(10.)).rounded_full().bg(t.danger))
                 .child(div().flex_none().w(px(44.)).text_size(px(14.)).child(clock(r.seconds())))
                 .child(track(r.level().max(0.04)))
-                .child(round("voice-stop", "stop", t.danger, t.surface_0).on_click(cx.listener(|this, _, _, cx| this.stop_voice_note(cx)))),
+                .child(round("voice-stop", "stop", "Stop recording", t.danger, t.surface_0).on_click(cx.listener(|this, _, _, cx| this.stop_voice_note(cx)))),
             VoiceNote::Review(samples) => {
                 let total = samples.len() as f32 / nook_media::audio::RATE as f32;
                 let playing = voice_note::playing().filter(|(id, _)| id == REVIEW_ID).map(|(_, at)| at);
                 let at = playing.or_else(|| self.voice_notes.paused.get(REVIEW_ID).copied()).unwrap_or(0.0);
-                row.child(round("voice-play", if playing.is_some() { "pause" } else { "play" }, t.surface_2, t.text_primary).on_click(cx.listener(|this, _, _, cx| this.toggle_review_play(cx))))
+                row.child(round("voice-play", if playing.is_some() { "pause" } else { "play" }, if playing.is_some() { "Pause" } else { "Play" }, t.surface_2, t.text_primary).on_click(cx.listener(|this, _, _, cx| this.toggle_review_play(cx))))
                     .child(track(at / total.max(0.1)))
                     .child(div().flex_none().w(px(44.)).text_size(px(14.)).child(clock(if playing.is_some() || at > 0.0 { at } else { total })))
-                    .child(round("voice-send", "send", t.accent, t.on_accent).on_click(cx.listener(|this, _, _, cx| this.send_voice_note(cx))))
+                    .child(round("voice-send", "send", "Send the voice message", t.accent, t.on_accent).on_click(cx.listener(|this, _, _, cx| this.send_voice_note(cx))))
             }
         };
         Some(row.into_any_element())
@@ -293,6 +294,7 @@ impl NookApp {
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.85))
                     .when(loading, |d| d.opacity(0.6))
+                    .tooltip(crate::emoji::gpui_tooltip(if playing.is_some() { "Pause" } else { "Play" }))
                     .child(icon(if playing.is_some() { "pause" } else { "play" }, 16., t.on_accent))
                     .on_click(cx.listener(move |this, _, _, cx| this.play_voice_message(server.clone(), room.clone(), file.clone(), cx))),
             )

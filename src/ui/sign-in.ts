@@ -1,11 +1,11 @@
-import { serverTag } from '../backend'
-import { adoptBundle, receiveServer, sayLinked, startWaiting, waitForLink, type Bundle, type Waiting } from '../net/link'
+import { serverTag, serverUrl } from '../backend'
+import { receiveServer, sayLinked, startWaiting, waitForLink, type Bundle, type Waiting } from '../net/link'
 import { makePasskey, passkeys, passkeysAvailable, removePasskey, signInWithPasskey } from '../net/passkey'
 import { dropVault, formatRecoveryKey, makeRecoveryKey, readRecoveryKey, records, signInWithRecoveryKey } from '../net/vault'
 import { confirmDanger } from './ask'
 import { copyText, h } from './dom'
 import { icon } from './icons'
-import { backupTaker, dialog, here, linkTaker, mayReplace, readout, restart } from './link-device'
+import { backupTaker, become, dialog, here, linkTaker, mayReplace, readout, scans } from './link-device'
 import { card, note } from './settings-shell'
 import { toast } from './toast'
 
@@ -15,11 +15,8 @@ interface Taker {
 }
 
 /** Makes this device the account a bundle holds, after asking when it would replace one. */
-async function become(bundle: Bundle): Promise<boolean> {
-  if (!(await mayReplace(bundle.n || 'the person in this account'))) return false
-  adoptBundle(bundle)
-  restart()
-  return true
+async function signIn(bundle: Bundle): Promise<void> {
+  if (await mayReplace(bundle)) await become(bundle)
 }
 
 /** One tap: the passkey sealed the account on the server, and a fingerprint or a face opens it. */
@@ -28,7 +25,7 @@ export function passkeyButton(): HTMLButtonElement {
   button.addEventListener('click', async () => {
     button.disabled = true
     try {
-      await become(await signInWithPasskey())
+      await signIn(await signInWithPasskey())
     } catch (err) {
       toast(err instanceof Error ? err.message : 'The passkey did not work.', 'warn', 7000)
     }
@@ -75,7 +72,7 @@ export function recoveryTaker(): Taker {
     go.disabled = true
     go.textContent = 'Signing in…'
     try {
-      await become(await signInWithRecoveryKey(key.value, server.value))
+      await signIn(await signInWithRecoveryKey(key.value, server.value))
     } catch (err) {
       toast(err instanceof Error ? err.message : 'That did not work.', 'bad', 7000)
       askServer = true
@@ -105,7 +102,7 @@ export function recoveryTaker(): Taker {
  * The easiest way for somebody with no camera: this device shows a code, and the device that is
  * signed in types it. That one has a keyboard and a screen big enough to be glad of one.
  */
-export function receiveCode(): Taker & { start(): void } {
+function receiveCode(): Taker & { start(): void } {
   const body = h('div', { class: 'stack' })
   const el = h('div', { class: 'stack' }, [body])
   let waiting: Waiting | null = null
@@ -117,28 +114,60 @@ export function receiveCode(): Taker & { start(): void } {
     waiting = null
   }
 
+  /** A browser that was never signed in knows no server, and a code has to wait on one. */
+  let chosen = ''
+  const askServer = (): void => {
+    const server = h('input', { type: 'text', ariaLabel: 'Your Nook server', placeholder: 'For example, nook.example.org' })
+    server.autocomplete = 'off'
+    server.spellcheck = false
+    server.setAttribute('autocapitalize', 'off')
+    const show = h('button', { text: 'Show a code here' })
+    const run = (): void => {
+      chosen = serverUrl(server.value)
+      if (chosen) start()
+    }
+    const shape = (): void => {
+      show.disabled = !serverUrl(server.value)
+    }
+    server.addEventListener('input', shape)
+    server.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') run()
+    })
+    show.addEventListener('click', run)
+    shape()
+    body.replaceChildren(
+      h('p', { class: 'small faint', text: 'Easier to type on the other device? This one can show the code. Name your Nook server first: it is in Settings, Servers on your other device.' }),
+      h('label', { class: 'welcome-field' }, [h('span', { class: 'eyebrow', text: 'Your server' }), server]),
+      show,
+    )
+  }
+
   const start = (): void => {
     stop()
-    const mine = (waiting = startWaiting())
+    const where = chosen || receiveServer()
+    if (!where) {
+      askServer()
+      return
+    }
+    const mine = (waiting = startWaiting(where))
     const waits = (watch = waitForLink(mine))
     body.replaceChildren(
-      h('p', { class: 'link-lead', text: 'On your other device, open Settings, Devices & backup, then Link a device. Type this code there.' }),
+      h('p', { class: 'link-lead', text: 'On your other device, open Settings, Devices & backup, then Link a device. Say that the new device shows the code, and type this there.' }),
       h('div', { class: 'link-pair' }, [readout('Code', mine.code, 'link-code receive-code'), readout('Server', serverTag(mine.server), 'link-server')]),
       h('div', { class: 'tiny faint', text: 'Waiting for your other device…' }),
     )
     waits.arrived.then(
       async (bundle) => {
         if (waiting !== mine) return
-        const yes = await mayReplace(bundle.n || 'you on the other device')
+        const yes = await mayReplace(bundle)
         // The device that typed the code hears how it went.
         if (!yes) {
           await sayLinked({ code: mine.bare, server: mine.server }, false)
           start()
           return
         }
-        adoptBundle(bundle)
         await sayLinked({ code: mine.bare, server: mine.server }, true)
-        restart()
+        await become(bundle)
       },
       (err: unknown) => {
         if (waiting !== mine) return
@@ -151,29 +180,66 @@ export function receiveCode(): Taker & { start(): void } {
   return { el, start, stop }
 }
 
+/**
+ * Both ways with another device, one at a time: two codes and two fields at once, and nobody knows
+ * which is which. The signed in device shows the code and this one takes it, unless asked to turn
+ * it round.
+ */
+export function otherDevice(done?: () => void): Taker & { start(): void } {
+  const link = linkTaker(done)
+  const receive = receiveCode()
+  const showHere = h('button', { class: 'ghost small', text: 'Show a code on this device instead' })
+  const typeHere = h('button', { class: 'ghost small', text: 'Use the code from the other device instead' })
+  const taking = h('div', { class: 'stack' }, [
+    h('ol', { class: 'welcome-steps' }, [
+      h('li', { text: 'On your other device, open Settings, then Devices & backup.' }),
+      h('li', { text: 'Choose Link a device. It shows a code.' }),
+      h('li', { text: scans() ? 'Scan it, or type it here.' : 'Type it here, or paste the link.' }),
+    ]),
+    link.el,
+    showHere,
+  ])
+  const showing = h('div', { class: 'stack hidden' }, [receive.el, typeHere])
+  const start = (): void => {
+    receive.stop()
+    showing.classList.add('hidden')
+    taking.classList.remove('hidden')
+  }
+  showHere.addEventListener('click', () => {
+    link.stop()
+    taking.classList.add('hidden')
+    showing.classList.remove('hidden')
+    receive.start()
+  })
+  typeHere.addEventListener('click', () => {
+    start()
+    taking.querySelector('input')?.focus()
+  })
+  return {
+    el: h('div', { class: 'stack' }, [taking, showing]),
+    start,
+    stop: () => {
+      link.stop()
+      receive.stop()
+    },
+  }
+}
+
 /** Every way back in, for somebody whose device is signed out. */
 export function enterLinkCode(): void {
-  const receive = receiveCode()
-  const link = linkTaker(() => close())
+  const device = otherDevice(() => close())
   const recovery = recoveryTaker()
   const backup = backupTaker()
   const parts: HTMLElement[] = []
   if (passkeysAvailable()) parts.push(passkeyButton(), h('div', { class: 'link-or tiny faint', text: 'or' }))
   parts.push(
-    h('p', { class: 'small faint', text: 'Show a code here and type it on your other device:' }),
-    receive.el,
-    h('div', { class: 'link-or tiny faint', text: 'or type the code your other device shows' }),
-    link.el,
+    device.el,
     h('div', { class: 'link-or tiny faint', text: 'or use a recovery key' }),
     recovery.el,
     h('div', { class: 'link-or tiny faint', text: 'or a backup file' }),
     backup.el,
   )
-  const close = dialog('Sign in', parts, () => {
-    link.stop()
-    receive.stop()
-  })
-  receive.start()
+  const close = dialog('Sign in', parts, () => device.stop())
 }
 
 const when = (iso: string): string => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
@@ -255,7 +321,9 @@ export function signInCard(): HTMLElement {
       ),
       ...rows,
     )
-    const key = records('recovery')[0]
+    // The last one made. An older one is there only when its server could not be reached at the time.
+    const keys = records('recovery')
+    const key = keys.at(-1)
     const make = h('button', { class: key ? 'ghost' : '' }, [icon('shield', 15), key ? 'Make a new recovery key' : 'Make a recovery key'])
     make.addEventListener('click', async () => {
       make.disabled = true
@@ -269,7 +337,10 @@ export function signInCard(): HTMLElement {
     const takeBack = h('button', { class: 'ghost', text: 'Remove' })
     takeBack.addEventListener('click', async () => {
       if (!key || !(await confirmDanger('Remove the recovery key?', 'It stops working. Make a new one when you want one.', 'Remove'))) return
-      await dropVault(key).catch(() => undefined)
+      const gone = await Promise.allSettled(keys.map((each) => dropVault(each)))
+      const failed = gone.find((each) => each.status === 'rejected')
+      if (failed) toast(failed.reason instanceof Error ? failed.reason.message : 'That did not work.', 'bad', 7000)
+      else toast('The recovery key no longer works.', 'good')
       paint()
     })
     body.append(

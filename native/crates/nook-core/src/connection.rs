@@ -410,6 +410,13 @@ struct Kept {
     older: usize,
 }
 
+impl Kept {
+    fn forget_mine(&mut self, gone: impl Fn(&str) -> bool) {
+        self.older = self.mine[..self.older].iter().filter(|line| !gone(line)).count();
+        self.mine.retain(|line| !gone(line));
+    }
+}
+
 struct ChannelState {
     events: Option<Weak<dyn ChannelEvents>>,
     /// Each server numbers lines its own way, so the read position is kept per server.
@@ -557,8 +564,18 @@ impl Channel {
     /// Puts the copy this device kept into the log, and has the next hello ask only for what came
     /// after it. Call before the connection starts. Returns whether there was a copy.
     pub fn restore(&self) -> bool {
-        let Some(copy) = read_room(&self.room.id) else { return false };
         let mine = read_mine(&self.room.id);
+        let Some(copy) = read_room(&self.room.id) else {
+            // With no copy to show them in, they are only asked after: see "live".
+            let mut state = self.state.lock();
+            if state.sent == 0 {
+                if let Some(kept) = state.kept.as_mut() {
+                    kept.older = mine.len();
+                    kept.mine.splice(0..0, mine);
+                }
+            }
+            return false;
+        };
         {
             let mut state = self.state.lock();
             if state.kept.is_none() || state.sent > 0 || copy.lines.len() + mine.len() == 0 {
@@ -598,6 +615,10 @@ impl Channel {
             Self::stop_keeping(state, &self.room.id);
             return;
         }
+        if !kept.mine.is_empty() {
+            let came: HashSet<&str> = text.iter().map(String::as_str).collect();
+            kept.forget_mine(|line| came.contains(line));
+        }
         kept.waiting.extend(text);
         kept.at = kept.at.max(at);
         if kept.timer.is_none() {
@@ -620,6 +641,8 @@ impl Channel {
         let from = kept.written;
         kept.written += lines.len();
         write_room(room, &kept.server, from, &lines, kept.at);
+        // After the copy, which holds by now what has gone from here.
+        write_mine(room, &kept.mine);
     }
 
     fn stop_keeping(state: &mut ChannelState, room: &str) {
@@ -692,7 +715,6 @@ impl Channel {
             return;
         }
         let lines: Vec<String> = events.iter().map(|e| self.seal_line(e)).collect();
-        let mut batches: Vec<(String, Vec<String>)> = Vec::new();
         {
             let mut state = self.state.lock();
             // Lines this device wrote, to show at the next start before the server has sent them back.
@@ -703,6 +725,14 @@ impl Channel {
                 kept.older = kept.older.min(kept.mine.len());
                 write_mine(&self.room.id, &kept.mine);
             }
+        }
+        self.send_lines(lines);
+    }
+
+    fn send_lines(&self, lines: Vec<String>) {
+        let mut batches: Vec<(String, Vec<String>)> = Vec::new();
+        {
+            let mut state = self.state.lock();
             let mut batch: Vec<String> = Vec::new();
             let mut size = 0;
             for line in lines {
@@ -792,7 +822,7 @@ impl Channel {
                 self.deliver_lines(lines.iter().enumerate().filter_map(|(i, line)| Some((line.as_str()?.to_string(), (first + i) as f64))).collect());
             }
             "live" => {
-                let since = {
+                let (since, lost) = {
                     let mut state = self.state.lock();
                     let at = message.get("at").and_then(Value::as_f64).unwrap_or(0.0) as i64;
                     let read = state.read_to.get(&serving).copied().unwrap_or(0);
@@ -803,17 +833,15 @@ impl Channel {
                     if at > read {
                         state.read_to.insert(serving, at);
                     }
-                    // Lines of this device's from an earlier start are in the copy now.
-                    if state.kept.as_ref().is_some_and(|k| k.older > 0) {
-                        Self::write_kept(&mut state, &self.room.id);
-                        let kept = state.kept.as_mut().unwrap();
-                        kept.mine.drain(..kept.older);
-                        kept.older = 0;
-                        write_mine(&self.room.id, &kept.mine);
-                    }
+                    // What this device wrote in an earlier start and is not in all that came may
+                    // never have gone out: it goes again. The server keeps one copy of a line.
+                    let lost = state.kept.as_mut().map(|k| k.mine[..std::mem::take(&mut k.older)].to_vec()).unwrap_or_default();
                     state.synced = true;
-                    std::mem::take(&mut state.hello_at)
+                    (std::mem::take(&mut state.hello_at), lost)
                 };
+                if !lost.is_empty() {
+                    self.send_lines(lost);
+                }
                 if let Some(handler) = self.events() {
                     handler.on_loaded();
                     if since > 0 {
@@ -828,7 +856,14 @@ impl Channel {
             }
             "nack" => {
                 if let Some(id) = message.get("id").and_then(Value::as_str) {
-                    self.state.lock().unacked.retain(|(held, _)| held != id);
+                    let mut state = self.state.lock();
+                    // Refused lines are not shown as said at the next start, nor sent again.
+                    let refused: HashSet<String> = state.unacked.iter().filter(|(held, _)| held == id).flat_map(|(_, lines)| lines.iter().cloned()).collect();
+                    state.unacked.retain(|(held, _)| held != id);
+                    if let Some(kept) = state.kept.as_mut().filter(|_| !refused.is_empty()) {
+                        kept.forget_mine(|line| refused.contains(line));
+                        write_mine(&self.room.id, &kept.mine);
+                    }
                 }
                 if let Some(handler) = self.events() {
                     handler.on_refused(message.get("message").and_then(Value::as_str).unwrap_or("The server refused a write."));
