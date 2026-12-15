@@ -1508,7 +1508,7 @@ impl NookApp {
     }
 
     fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).text().trim_end().to_string();
+        let text = crate::emoji::with_emoji(self.composer.read(cx).text().trim_end());
         let Some(space) = self.space() else { return };
         let channel = self.channel_in(&space);
         crate::typing::sent(&space.room.id);
