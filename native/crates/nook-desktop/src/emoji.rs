@@ -1,10 +1,13 @@
 //! The emoji picker: a search, a tab for each group, and the grid. It puts an emoji in the
-//! message box, or reacts with it to a message.
+//! message box, or reacts with it to a message. Also the codes, as in :laugh:, that stand for one.
+
+use std::collections::{HashMap, HashSet};
 
 use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString, Window};
+use once_cell::sync::Lazy;
 
 use crate::app::NookApp;
-use crate::emoji_data::GROUPS;
+use crate::emoji_data::{ALIASES, GROUPS};
 use crate::theme::{theme, SANS};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +34,118 @@ pub fn find(query: &str) -> Vec<&'static str> {
     }
     first.extend(later);
     first
+}
+
+/// The longest code there is room for.
+const LONGEST_CODE: usize = 32;
+/// The most the list over a message box shows.
+const MOST_CODES: usize = 8;
+
+/// Every code in order, and where each is. As the web client makes them in src/ui/emoji.ts: a
+/// word means the first emoji that has it, unless Slack's codes say another.
+struct Codes {
+    list: Vec<(&'static str, &'static str)>,
+    at: HashMap<&'static str, usize>,
+}
+
+static CODES: Lazy<Codes> = Lazy::new(|| {
+    let mut codes = Codes { list: Vec::new(), at: HashMap::new() };
+    for (_, _, _, items) in GROUPS {
+        for item in items.iter() {
+            let Some((emoji, words)) = item.split_once(' ') else { continue };
+            for word in words.split_whitespace() {
+                if !codes.at.contains_key(word) {
+                    codes.at.insert(word, codes.list.len());
+                    codes.list.push((word, emoji));
+                }
+            }
+        }
+    }
+    for (code, emoji) in ALIASES {
+        match codes.at.get(code) {
+            Some(i) => codes.list[*i].1 = emoji,
+            None => {
+                codes.at.insert(code, codes.list.len());
+                codes.list.push((code, emoji));
+            }
+        }
+    }
+    codes
+});
+
+/// The emoji a code stands for, without its colons.
+pub fn emoji_for(code: &str) -> Option<&'static str> {
+    CODES.at.get(code.to_lowercase().as_str()).map(|i| CODES.list[*i].1)
+}
+
+/// What a list offers for a code being written: each emoji once, with the words beside it. The
+/// code itself is first, then the codes that start so. After them come the other emoji the word
+/// describes, each under a code of its own: more than the web client offers, which has one emoji
+/// for "laugh".
+pub fn starting_with(typed: &str) -> Vec<(String, &'static str)> {
+    let typed = typed.to_lowercase();
+    let exact = CODES.at.get(typed.as_str()).map(|i| CODES.list[*i]);
+    let codes = exact.into_iter().chain(CODES.list.iter().copied().filter(|(code, _)| code.starts_with(&typed))).map(|(code, emoji)| (format!(":{code}:"), emoji));
+    let described = GROUPS.iter().flat_map(|group| group.3.iter()).filter_map(|item| item.split_once(' ')).filter(|(_, words)| words.split(' ').any(|w| w.starts_with(&typed)));
+    let described = described.map(|(emoji, words)| {
+        let own = CODES.list.iter().find(|(_, e)| *e == emoji);
+        (own.map(|(code, _)| format!(":{code}:")).unwrap_or_else(|| words.to_string()), emoji)
+    });
+    let mut seen = HashSet::new();
+    codes.chain(described).filter(|(_, emoji)| seen.insert(*emoji)).take(MOST_CODES).collect()
+}
+
+fn in_code(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')
+}
+
+/// A code being written just before the cursor.
+#[derive(Debug, PartialEq)]
+pub struct Written<'a> {
+    /// Where its first colon is, in bytes.
+    pub at: usize,
+    pub code: &'a str,
+    /// Its second colon is there.
+    pub closed: bool,
+}
+
+/// The code just before the cursor. Its colon starts a word, so a time or an address is none, and
+/// an open one has two letters, so :D and :p are left alone.
+pub fn being_written(before: &str) -> Option<Written<'_>> {
+    let (open, closed) = match before.strip_suffix(':') {
+        Some(open) => (open, true),
+        None => (before, false),
+    };
+    let (at, colon) = open.char_indices().rev().find(|(_, c)| !in_code(*c))?;
+    let code = &open[at + colon.len_utf8()..];
+    let starts_word = open[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || c == '(');
+    let least = if closed { 1 } else { 2 };
+    (colon == ':' && starts_word && (least..=LONGEST_CODE).contains(&code.len())).then_some(Written { at, code, closed })
+}
+
+/// A message as it goes out: its codes made emoji, but not in `code`, nor in a command.
+pub fn with_emoji(text: &str) -> String {
+    let mut letters = text.chars();
+    if letters.next() == Some('/') && letters.next().is_some_and(|c| c != '/' && !c.is_whitespace()) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let whole = match c {
+            '`' => rest[1..].find('`').map(|end| end + 2),
+            ':' => {
+                let length = rest[1..].find(|c| !in_code(c)).unwrap_or(0);
+                ((1..=LONGEST_CODE).contains(&length) && rest[1 + length..].starts_with(':')).then_some(length + 2)
+            }
+            _ => None,
+        };
+        let length = whole.unwrap_or(c.len_utf8());
+        let part = &rest[..length];
+        out.push_str(whole.filter(|_| c == ':').and_then(|_| emoji_for(&part[1..length - 1])).unwrap_or(part));
+        rest = &rest[length..];
+    }
+    out
 }
 
 impl NookApp {
@@ -158,12 +273,61 @@ impl Render for Tip {
 
 #[cfg(test)]
 mod tests {
-    use super::find;
+    use super::*;
 
     #[test]
     fn words_find_emoji() {
         assert_eq!(find("joy").first(), Some(&"😃"));
         assert!(find("pizza").contains(&"🍕"));
         assert!(find("zzzznothing").is_empty());
+    }
+
+    #[test]
+    fn codes_mean_what_they_do_on_the_web() {
+        assert_eq!(emoji_for("laugh"), Some("😆"));
+        assert_eq!(emoji_for("LAUGH"), Some("😆"));
+        assert_eq!(emoji_for("+1"), Some("👍"));
+        assert_eq!(emoji_for("100"), Some("💯"));
+        assert_eq!(emoji_for("zzzznothing"), None);
+    }
+
+    #[test]
+    fn codes_that_start_so() {
+        let laugh = starting_with("Laugh");
+        assert_eq!(laugh[0], (":laugh:".to_string(), "😆"));
+        for other in ["😄", "😅", "🤣", "😂"] {
+            let (label, _) = laugh.iter().find(|(_, e)| *e == other).expect(other);
+            // What it is called here is what it can be written as.
+            assert_eq!(emoji_for(label.trim_matches(':')), Some(other), "{label}");
+        }
+        assert_eq!(starting_with("pizz"), [(":pizza:".to_string(), "🍕")]);
+        let many = starting_with("s");
+        assert_eq!(many.len(), MOST_CODES);
+        assert_eq!(many.iter().map(|(_, e)| e).collect::<HashSet<_>>().len(), MOST_CODES);
+        assert!(starting_with("zzzznothing").is_empty());
+    }
+
+    #[test]
+    fn a_colon_that_starts_a_word() {
+        let open = |at, code| Some(Written { at, code, closed: false });
+        assert_eq!(being_written(":laugh"), open(0, "laugh"));
+        assert_eq!(being_written("né :la"), open(4, "la"));
+        assert_eq!(being_written("(:la"), open(1, "la"));
+        assert_eq!(being_written("hi :+1:"), Some(Written { at: 3, code: "+1", closed: true }));
+        for none in ["", ":", "::", ":D", "10:30", "10:30:", "https://nook", ":la ugh", "laugh", "é", ":lé"] {
+            assert_eq!(being_written(none), None, "{none}");
+        }
+        assert_eq!(being_written(&format!(":{}", "a".repeat(33))), None);
+    }
+
+    #[test]
+    fn codes_go_out_as_emoji() {
+        assert_eq!(with_emoji("ha :laugh: né :+1::fire:"), "ha 😆 né 👍🔥");
+        assert_eq!(with_emoji("`:laugh:` and :laugh:"), "`:laugh:` and 😆");
+        assert_eq!(with_emoji("at 10:30:15, :nothinghere: :laugh"), "at 10:30:15, :nothinghere: :laugh");
+        assert_eq!(with_emoji("one ` :fire:"), "one ` 🔥");
+        assert_eq!(with_emoji("/nick :fire:"), "/nick :fire:");
+        assert_eq!(with_emoji("// :fire:"), "// 🔥");
+        assert_eq!(with_emoji(""), "");
     }
 }

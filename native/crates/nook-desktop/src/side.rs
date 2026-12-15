@@ -69,7 +69,7 @@ impl NookApp {
     pub fn send_in_thread(&mut self, cx: &mut Context<Self>) {
         let Some(Side::Thread(root)) = self.side.clone() else { return };
         let Some(space) = self.space() else { return };
-        let text = self.thread_composer.read(cx).text().trim_end().to_string();
+        let text = crate::emoji::with_emoji(self.thread_composer.read(cx).text().trim_end());
         if text.trim().is_empty() {
             return;
         }

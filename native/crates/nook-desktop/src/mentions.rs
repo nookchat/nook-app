@@ -1,5 +1,6 @@
 //! Picking a person to mention, as the web client does it: write @ in a message box and the names
-//! that fit stand over it. Up and down move, Enter or Tab takes one, Escape closes the list.
+//! that fit stand over it. Up and down move, Enter or Tab takes one, Escape closes the list. The
+//! same list offers emoji for a code being written, as in :laugh.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -9,6 +10,7 @@ use nook_core::log::Authority;
 use nook_core::words::{find_mentions, known_names, EVERYONE};
 
 use crate::app::NookApp;
+use crate::emoji;
 use crate::theme::{theme, Tag};
 use crate::widgets::input::{InputEvent, Pick, TextInput};
 use crate::widgets::{avatar, icon, presence_dot};
@@ -18,14 +20,30 @@ const MOST: usize = 6;
 /// No name is longer, so past this it is not one being written.
 const LONGEST: usize = 24;
 
-/// The list of names over a message box.
+/// What the list offers.
+enum Choices {
+    /// Key and name, as they show.
+    People(Vec<(String, String)>),
+    /// What stands beside it, and the emoji.
+    Emoji(Vec<(String, &'static str)>),
+}
+
+impl Choices {
+    fn len(&self) -> usize {
+        match self {
+            Choices::People(people) => people.len(),
+            Choices::Emoji(codes) => codes.len(),
+        }
+    }
+}
+
+/// The list of names or emoji over a message box.
 pub struct Suggest {
     /// Over the thread's box, not the channel's.
     thread: bool,
-    /// Where the @ is, in bytes.
+    /// Where the @ or the colon is, in bytes.
     at: usize,
-    /// Key and name, as they show.
-    people: Vec<(String, String)>,
+    choices: Choices,
     on: usize,
 }
 
@@ -87,18 +105,18 @@ impl NookApp {
     pub fn on_suggest(&mut self, thread: bool, event: &InputEvent, cx: &mut Context<Self>) -> bool {
         match event {
             InputEvent::Changed => {
-                self.suggest_names(thread, cx);
+                self.look_for_choices(thread, cx);
                 false
             }
             InputEvent::Pick(pick) => {
                 let Some(list) = self.suggest.as_mut().filter(|s| s.thread == thread) else { return true };
-                let count = list.people.len();
+                let count = list.choices.len();
                 match pick {
                     Pick::Up => list.on = (list.on + count - 1) % count,
                     Pick::Down => list.on = (list.on + 1) % count,
                     Pick::Take => {
                         let on = list.on;
-                        self.take_name(on, cx);
+                        self.take_choice(on, cx);
                     }
                     Pick::Close => self.close_suggest(cx),
                 }
@@ -106,6 +124,30 @@ impl NookApp {
                 true
             }
             _ => false,
+        }
+    }
+
+    fn look_for_choices(&mut self, thread: bool, cx: &mut Context<Self>) {
+        let field = self.message_box(thread);
+        let code = {
+            let field = field.read(cx);
+            emoji::being_written(&field.text()[..field.cursor()]).filter(|_| field.by_hand).map(|w| (w.at, w.code.to_string(), w.closed))
+        };
+        match code {
+            // The second colon was typed: the code turns into its emoji there and then.
+            Some((at, code, true)) => {
+                if let Some(emoji) = emoji::emoji_for(&code) {
+                    self.close_suggest(cx);
+                    field.update(cx, |f, cx| f.replace(at..f.cursor(), emoji, cx));
+                    return;
+                }
+                self.suggest_names(thread, cx);
+            }
+            Some((at, code, false)) => {
+                let codes = emoji::starting_with(&code);
+                self.show_choices(thread, (!codes.is_empty()).then_some((at, Choices::Emoji(codes))), cx);
+            }
+            None => self.suggest_names(thread, cx),
         }
     }
 
@@ -120,14 +162,19 @@ impl NookApp {
             let online = space.online();
             let chat = space.chat.lock();
             let people = fitting(&part, &known_names(&chat.log.names()), &chat.me, &online);
-            (!people.is_empty()).then_some(Suggest { thread, at, people, on: 0 })
+            (!people.is_empty()).then_some((at, Choices::People(people)))
         });
+        self.show_choices(thread, found, cx);
+    }
+
+    /// Opens the list with these, or closes it when there are none.
+    fn show_choices(&mut self, thread: bool, found: Option<(usize, Choices)>, cx: &mut Context<Self>) {
         if found.is_none() && self.suggest.as_ref().is_none_or(|s| s.thread != thread) {
             return;
         }
         self.close_suggest(cx);
-        if found.is_some() {
-            self.suggest = found;
+        if let Some((at, choices)) = found {
+            self.suggest = Some(Suggest { thread, at, choices, on: 0 });
             self.message_box(thread).update(cx, |f, _| f.picking = true);
         }
         cx.notify();
@@ -140,16 +187,20 @@ impl NookApp {
         }
     }
 
-    /// Puts the name in, in place of the @ and what was written after it.
-    fn take_name(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// Puts the name or the emoji in, in place of the @ or the colon and what was written after it.
+    fn take_choice(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(list) = &self.suggest else { return };
         let (thread, at) = (list.thread, list.at);
-        let Some((_, name)) = list.people.get(index).cloned() else { return };
+        let words = match &list.choices {
+            Choices::People(people) => people.get(index).map(|(_, name)| format!("@{name} ")),
+            Choices::Emoji(codes) => codes.get(index).map(|(_, emoji)| emoji.to_string()),
+        };
+        let Some(words) = words else { return };
         self.close_suggest(cx);
         self.message_box(thread).update(cx, |f, cx| {
             let cursor = f.cursor();
             if cursor > at {
-                f.replace(at..cursor, &format!("@{name} "), cx);
+                f.replace(at..cursor, &words, cx);
                 // "@Sam " could still be the start of "@Sam Two": the list stays closed.
                 f.by_hand = false;
             }
@@ -199,45 +250,62 @@ impl NookApp {
             .shadow_lg()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_suggest(cx)));
-        for (i, (key, name)) in list.people.iter().enumerate() {
-            let face = if key == EVERYONE {
-                div().size(px(24.)).flex_none().rounded(px(12.)).bg(t.surface_2).flex().items_center().justify_center().child(icon("people", 14., t.text_secondary))
-            } else {
-                let here = online.contains(key);
-                let said = if here { space.said_by(key).unwrap_or_default() } else { Default::default() };
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(avatar(key, name, avatars.get(key).map(String::as_str).unwrap_or(""), 24., cx))
-                    .child(div().absolute().right(px(-5.)).bottom(px(-5.)).child(presence_dot(crate::views::presence_look(&said, here), 10., t.surface_1, cx)))
-            };
-            menu = menu.child(
-                div()
-                    .id(SharedString::from(format!("mention-{key}")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_h(px(36.))
-                    .px(px(8.))
-                    .rounded(px(10.))
-                    .text_size(px(13.))
-                    .text_color(t.level_colour(colour_of(&auth, key)).unwrap_or(t.text_primary))
-                    .cursor_pointer()
-                    .when(i == list.on, |d| d.bg(picked))
-                    .hover(move |s| s.bg(picked))
-                    .child(face)
-                    .child(div().min_w_0().truncate().child(name.clone()))
-                    // On the press, so the box keeps the keys.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.take_name(i, cx);
-                        }),
-                    ),
-            );
+        // On the press, so the box keeps the keys.
+        let option = |id: String, i: usize| {
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .rounded(px(10.))
+                .text_size(px(13.))
+                .cursor_pointer()
+                .when(i == list.on, |d| d.bg(picked))
+                .hover(move |s| s.bg(picked))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        this.take_choice(i, cx);
+                    }),
+                )
+        };
+        match &list.choices {
+            Choices::People(people) => {
+                for (i, (key, name)) in people.iter().enumerate() {
+                    let face = if key == EVERYONE {
+                        div().size(px(24.)).flex_none().rounded(px(12.)).bg(t.surface_2).flex().items_center().justify_center().child(icon("people", 14., t.text_secondary))
+                    } else {
+                        let here = online.contains(key);
+                        let said = if here { space.said_by(key).unwrap_or_default() } else { Default::default() };
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(avatar(key, name, avatars.get(key).map(String::as_str).unwrap_or(""), 24., cx))
+                            .child(div().absolute().right(px(-5.)).bottom(px(-5.)).child(presence_dot(crate::views::presence_look(&said, here), 10., t.surface_1, cx)))
+                    };
+                    menu = menu.child(
+                        option(format!("mention-{key}"), i)
+                            .min_h(px(36.))
+                            .text_color(t.level_colour(colour_of(&auth, key)).unwrap_or(t.text_primary))
+                            .child(face)
+                            .child(div().min_w_0().truncate().child(name.clone())),
+                    );
+                }
+            }
+            Choices::Emoji(codes) => {
+                for (i, (label, emoji)) in codes.iter().enumerate() {
+                    menu = menu.child(
+                        option(format!("emoji-code-{emoji}"), i)
+                            .min_h(px(30.))
+                            .child(div().flex_none().w(px(24.)).flex().justify_center().text_size(px(18.)).line_height(px(24.)).child(*emoji))
+                            .child(div().min_w_0().truncate().text_color(t.text_muted).child(label.clone())),
+                    );
+                }
+            }
         }
         Some(
             div()
