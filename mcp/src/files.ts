@@ -1,5 +1,10 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdir, open, rename, rm, stat, type FileHandle } from 'node:fs/promises'
+import http from 'node:http'
+import https from 'node:https'
 import path from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { fromBase64Url, toBase64Url } from '../../src/bytes'
 import { MAX_FILES, type Attachment } from '../../src/store/log'
 
@@ -8,6 +13,10 @@ const CHUNK_BYTES = 256 * 1024
 const IV_BYTES = 12
 const TAG_BYTES = 16
 const DEFAULT_MAX_BYTES = 100 * 1024 * 1024
+/** How much of a picture is read to find its size. */
+const PICTURE_HEAD_BYTES = 4 * 1024 * 1024
+/** An upload that moves nothing for this long has failed. */
+const UPLOAD_IDLE_MS = 5 * 60 * 1000
 
 const TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -48,27 +57,75 @@ function pieceLabel(index: number, last: boolean): Uint8Array {
   return label
 }
 
-/** Piece by piece: an IV, then the sealed piece with its tag. The layout of src/net/files.ts. */
-async function sealPieces(key: CryptoKey, bytes: Uint8Array): Promise<Uint8Array> {
-  const count = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES))
-  const parts: Uint8Array[] = []
+const piecesIn = (size: number, chunk: number): number => Math.max(1, Math.ceil(size / chunk))
+
+/** Reads exactly this many bytes from a place in the file. */
+async function readAt(file: FileHandle, at: number, length: number): Promise<Uint8Array> {
+  const out = new Uint8Array(length)
+  let got = 0
+  while (got < length) {
+    const { bytesRead } = await file.read(out, got, length - got, at + got)
+    if (bytesRead === 0) throw new Error('The file got shorter while it was being read.')
+    got += bytesRead
+  }
+  return out
+}
+
+/**
+ * Piece by piece: an IV, then the sealed piece with its tag. The layout of src/net/files.ts. Only
+ * one piece is held at a time: a build of some hundred megabytes must not sit in memory.
+ */
+async function* sealPieces(key: CryptoKey, file: FileHandle, size: number): AsyncGenerator<Uint8Array> {
+  const count = piecesIn(size, CHUNK_BYTES)
   for (let i = 0; i < count; i++) {
-    const plain = bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES)
+    const at = i * CHUNK_BYTES
+    const plain = await readAt(file, at, Math.min(CHUNK_BYTES, size - at))
     const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
     const box = await crypto.subtle.encrypt(
       { name: 'AES-GCM', iv: iv as BufferSource, additionalData: pieceLabel(i, i === count - 1) as BufferSource },
       key,
       plain as BufferSource,
     )
-    parts.push(iv, new Uint8Array(box))
+    yield iv
+    yield new Uint8Array(box)
   }
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
-  let at = 0
-  for (const p of parts) {
-    out.set(p, at)
-    at += p.length
-  }
-  return out
+}
+
+/**
+ * Posts a body as it is made. Not fetch: that sends a stream without its length, and the server
+ * reads the length to refuse a file that is too large before it arrives.
+ */
+function postStream(
+  url: string,
+  headers: Record<string, string>,
+  length: number,
+  body: AsyncIterable<Uint8Array>,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url)
+    const source = Readable.from(body, { objectMode: false })
+    let answered = false
+    const req = (target.protocol === 'https:' ? https : http).request(
+      target,
+      { method: 'POST', headers: { ...headers, 'content-length': String(length) } },
+      (res) => {
+        answered = true
+        const parts: Buffer[] = []
+        res.on('data', (part: Buffer) => parts.push(part))
+        res.on('error', reject)
+        res.on('end', () => {
+          resolve({ status: res.statusCode ?? 0, text: Buffer.concat(parts).toString('utf8') })
+          // A refusal can come before the whole file went: the rest need not.
+          if (!req.writableFinished) req.destroy()
+        })
+      },
+    )
+    req.setTimeout(UPLOAD_IDLE_MS, () => req.destroy(new Error('the upload stopped moving')))
+    // Once the server answered, its answer counts, not the write it cut off.
+    pipeline(source, req).catch((err: unknown) => {
+      if (!answered) reject(err)
+    })
+  })
 }
 
 /** A picture's width and height from its header, for PNG, GIF, JPEG and WebP. */
@@ -112,6 +169,14 @@ async function largestFile(server: string): Promise<number> {
   }
 }
 
+function readAnswer(text: string): { id?: string; error?: { message?: string } } {
+  try {
+    return (JSON.parse(text) ?? {}) as { id?: string; error?: { message?: string } }
+  } catch {
+    return {}
+  }
+}
+
 /** Reads files from this computer, seals each under a new key, and puts it on the space's server. */
 export async function uploadFiles(server: string, room: string, write: string, paths: string[]): Promise<Attachment[]> {
   if (paths.length > MAX_FILES) throw new Error(`At most ${MAX_FILES} files go with one message.`)
@@ -122,63 +187,107 @@ export async function uploadFiles(server: string, room: string, write: string, p
     const info = await stat(file).catch(() => null)
     if (!info?.isFile()) throw new Error(`No file at ${file}.`)
     if (info.size > most) throw new Error(`${path.basename(file)} is ${info.size} bytes. The server takes at most ${most}.`)
-    const bytes = new Uint8Array(await readFile(file))
-    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
-    const sealed = await sealPieces(key, bytes)
-    const res = await fetch(`${server.replace(/\/+$/, '')}/api/v1/spaces/${room}/files`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/octet-stream', 'x-nook-write': write },
-      body: sealed as BodyInit,
-    }).catch((err: unknown) => {
-      throw new Error(`Could not reach the Nook server at ${server}: ${String((err as Error)?.message ?? err)}`)
-    })
-    const body = (await res.json().catch(() => ({}))) as { id?: string; error?: { message?: string } }
-    if (!res.ok || typeof body.id !== 'string') {
-      throw new Error(`The server would not take ${path.basename(file)}: ${body.error?.message ?? res.status}`)
-    }
     const name = path.basename(file)
-    const attachment: Attachment = {
-      id: body.id,
-      name,
-      type: typeOf(name),
-      size: bytes.length,
-      key: toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', key))),
-      chunk: CHUNK_BYTES,
+    const type = typeOf(name)
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt'])
+    const handle = await open(file, 'r')
+    try {
+      const { size } = await handle.stat()
+      const sealedSize = size + piecesIn(size, CHUNK_BYTES) * (IV_BYTES + TAG_BYTES)
+      const res = await postStream(
+        `${server.replace(/\/+$/, '')}/api/v1/spaces/${room}/files`,
+        { 'content-type': 'application/octet-stream', 'x-nook-write': write },
+        sealedSize,
+        sealPieces(key, handle, size),
+      ).catch((err: unknown) => {
+        throw new Error(`Could not send ${name} to the Nook server at ${server}: ${String((err as Error)?.message ?? err)}`)
+      })
+      const body = readAnswer(res.text)
+      if (res.status < 200 || res.status > 299 || typeof body.id !== 'string') {
+        throw new Error(`The server would not take ${name}: ${body.error?.message ?? res.status}`)
+      }
+      const attachment: Attachment = {
+        id: body.id,
+        name,
+        type,
+        size,
+        key: toBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', key))),
+        chunk: CHUNK_BYTES,
+      }
+      const picture = type.startsWith('image/') ? pictureSize(await readAt(handle, 0, Math.min(size, PICTURE_HEAD_BYTES))) : null
+      if (picture && picture.w > 0 && picture.h > 0) {
+        attachment.w = picture.w
+        attachment.h = picture.h
+      }
+      out.push(attachment)
+    } finally {
+      await handle.close()
     }
-    const size = attachment.type.startsWith('image/') ? pictureSize(bytes) : null
-    if (size && size.w > 0 && size.h > 0) {
-      attachment.w = size.w
-      attachment.h = size.h
-    }
-    out.push(attachment)
   }
   return out
 }
 
-async function openSealed(keyText: string, sealed: Uint8Array, chunk: number | undefined, size: number): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', fromBase64Url(keyText) as BufferSource, 'AES-GCM', false, ['decrypt'])
-  // An older file is sealed whole: one IV, then one box.
-  if (!chunk) {
+/** Takes exact lengths from a body that arrives in parts of any length. */
+class Pieces {
+  private readonly parts: AsyncIterator<Uint8Array>
+  private left: Uint8Array = new Uint8Array(0)
+
+  constructor(body: AsyncIterable<Uint8Array>) {
+    this.parts = body[Symbol.asyncIterator]()
+  }
+
+  async take(length: number): Promise<Uint8Array> {
+    const out = new Uint8Array(length)
+    let got = 0
+    while (got < length) {
+      if (this.left.length === 0) {
+        const next = await this.parts.next()
+        if (next.done) throw new Error('The file arrived cut short.')
+        this.left = next.value
+        continue
+      }
+      const some = this.left.subarray(0, length - got)
+      out.set(some, got)
+      got += some.length
+      this.left = this.left.subarray(some.length)
+    }
+    return out
+  }
+
+  /** Lets go of the body, read to its end or not. */
+  async drop(): Promise<void> {
+    await this.parts.return?.()
+  }
+}
+
+/** Opens a sealed body piece by piece, and writes each to the file as it opens. */
+async function openInto(out: FileHandle, res: Response, file: Attachment): Promise<void> {
+  const key = await crypto.subtle.importKey('raw', fromBase64Url(file.key) as BufferSource, 'AES-GCM', false, ['decrypt'])
+  // An older file is sealed whole: one IV, then one box. It opens only in one go.
+  if (!file.chunk) {
+    const sealed = new Uint8Array(await res.arrayBuffer())
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: sealed.subarray(0, IV_BYTES) as BufferSource }, key, sealed.subarray(IV_BYTES) as BufferSource)
-    return new Uint8Array(plain)
+    await out.writeFile(new Uint8Array(plain))
+    return
   }
-  const count = Math.max(1, Math.ceil(size / chunk))
-  const out = new Uint8Array(size)
-  let at = 0
-  for (let i = 0; i < count; i++) {
-    const plainLength = i < count - 1 ? chunk : size - i * chunk
-    const iv = sealed.subarray(at, at + IV_BYTES)
-    const box = sealed.subarray(at + IV_BYTES, at + IV_BYTES + plainLength + TAG_BYTES)
-    if (box.length !== plainLength + TAG_BYTES) throw new Error('The file arrived cut short.')
-    const plain = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: iv as BufferSource, additionalData: pieceLabel(i, i === count - 1) as BufferSource },
-      key,
-      box as BufferSource,
-    )
-    out.set(new Uint8Array(plain), i * chunk)
-    at += IV_BYTES + plainLength + TAG_BYTES
+  if (!res.body) throw new Error('The file arrived cut short.')
+  const pieces = new Pieces(res.body as unknown as AsyncIterable<Uint8Array>)
+  const count = piecesIn(file.size, file.chunk)
+  try {
+    for (let i = 0; i < count; i++) {
+      const plainLength = i < count - 1 ? file.chunk : file.size - i * file.chunk
+      const iv = await pieces.take(IV_BYTES)
+      const box = await pieces.take(plainLength + TAG_BYTES)
+      const plain = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: iv as BufferSource, additionalData: pieceLabel(i, i === count - 1) as BufferSource },
+        key,
+        box as BufferSource,
+      )
+      await out.writeFile(new Uint8Array(plain))
+    }
+  } finally {
+    await pieces.drop().catch(() => undefined)
   }
-  return out
 }
 
 /** Fetches a file from the space's server, opens it, and writes it to a folder on this computer. */
@@ -187,15 +296,27 @@ export async function downloadFile(server: string, room: string, file: Attachmen
     throw new Error(`Could not reach the Nook server at ${server}: ${String((err as Error)?.message ?? err)}`)
   })
   if (!res.ok) throw new Error(`The server answered ${res.status} for ${file.name}.`)
-  const plain = await openSealed(file.key, new Uint8Array(await res.arrayBuffer()), file.chunk, file.size)
   const dir = path.resolve(folder.replace(/^~(?=$|\/)/, process.env.HOME ?? '~'))
   await mkdir(dir, { recursive: true })
   // The name comes from somebody else: no folders in it, so it stays in the folder asked for.
   const base = path.basename(file.name).replace(/^\.+/, '') || 'file'
   const ext = path.extname(base)
   const stem = base.slice(0, base.length - ext.length)
-  let target = path.join(dir, base)
-  for (let n = 2; await stat(target).then(() => true, () => false); n++) target = path.join(dir, `${stem} (${n})${ext}`)
-  await writeFile(target, plain)
-  return target
+  // Under another name until every piece opened, so half a file never passes for the whole one.
+  const part = path.join(dir, `.nook-${randomBytes(6).toString('hex')}.part`)
+  try {
+    const out = await open(part, 'wx')
+    try {
+      await openInto(out, res, file)
+    } finally {
+      await out.close()
+    }
+    let target = path.join(dir, base)
+    for (let n = 2; await stat(target).then(() => true, () => false); n++) target = path.join(dir, `${stem} (${n})${ext}`)
+    await rename(part, target)
+    return target
+  } catch (err) {
+    await rm(part, { force: true })
+    throw err
+  }
 }
