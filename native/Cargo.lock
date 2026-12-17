@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "nook-core"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4085,7 +4085,7 @@ dependencies = [
 
 [[package]]
 name = "nook-desktop"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4120,7 +4120,7 @@ dependencies = [
 
 [[package]]
 name = "nook-media"
-version = "0.3.44"
+version = "0.3.45"
 dependencies = [
  "anyhow",
  "async-trait",
