@@ -482,6 +482,91 @@ fn system_names(host: &cpal::Host) -> (String, String) {
     (host.default_input_device().map(|d| d.to_string()).unwrap_or_default(), host.default_output_device().map(|d| d.to_string()).unwrap_or_default())
 }
 
+/// Whether a stream is over after this, and the sound has to be opened again. The rest are passing
+/// troubles: a late buffer, or a device the stream has already followed.
+fn ends_stream(kind: cpal::ErrorKind) -> bool {
+    !matches!(kind, cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged)
+}
+
+/// Writes down what a stream says went wrong, and marks the sound lost when that ended it.
+fn on_trouble(what: &'static str, lost: &Arc<AtomicBool>) -> impl FnMut(cpal::Error) + Send + 'static {
+    let lost = lost.clone();
+    move |e| {
+        log::warn!("{what}: {e}");
+        if ends_stream(e.kind()) {
+            lost.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Whether the device picked by name is here. The system's own always counts as here.
+fn is_here(host: &cpal::Host, name: &str, input: bool) -> bool {
+    name.is_empty() || pick(host, name, input).is_some_and(|d| d.to_string() == name)
+}
+
+/// For checks: the sound is lost, as when its device is unplugged.
+#[cfg(test)]
+static LOSE: AtomicBool = AtomicBool::new(false);
+
+/// How long to wait before opening lost sound again, and between tries.
+const REOPEN_AFTER: Duration = Duration::from_millis(700);
+/// How often to look for the device picked, while another stands in for it.
+const LOOK_EVERY: Duration = Duration::from_secs(3);
+
+/// Waits, unless told to stop. Whether to go on.
+fn wait(stop: &AtomicBool, time: Duration) -> bool {
+    let until = Instant::now() + time;
+    while Instant::now() < until {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !stop.load(Ordering::SeqCst)
+}
+
+/// Says in the log why nobody hears the mic, once each time it goes quiet: the device gives
+/// nothing, the cleaning takes it all out, or it stays under the sensitivity line.
+#[derive(Default)]
+struct Hush {
+    frames: usize,
+    heard: f32,
+    cleaned: f32,
+    sent: bool,
+    said: Option<&'static str>,
+}
+
+impl Hush {
+    /// Ten seconds of 20ms frames.
+    const SPAN: usize = 500;
+    /// As loud as talking close by, as RMS (-45dB).
+    const VOICE: f32 = 0.0056;
+
+    /// One frame: its level from the device and once cleaned, and whether it went out. Gives what
+    /// to write down, when there is something new to say.
+    fn note(&mut self, heard: f32, cleaned: f32, open: bool) -> Option<&'static str> {
+        self.heard = self.heard.max(heard);
+        self.cleaned = self.cleaned.max(cleaned);
+        self.sent |= open && cleaned > 0.0;
+        self.frames += 1;
+        if self.frames < Self::SPAN {
+            return None;
+        }
+        let why = if self.heard == 0.0 {
+            Some("the device gives only silence: it may be muted in the system")
+        } else if self.heard < Self::VOICE || self.sent {
+            None
+        } else if self.cleaned < Self::VOICE {
+            Some("it hears sound, but the cleaning takes it all out")
+        } else {
+            Some("it hears sound, but it stays under the sensitivity line")
+        };
+        let fresh = why.filter(|w| self.said != Some(*w));
+        *self = Self { said: why, ..Self::default() };
+        fresh
+    }
+}
+
 pub struct Engine {
     mixer: Arc<Mutex<Mixer>>,
     mic: Arc<Mutex<Mic>>,
@@ -622,7 +707,8 @@ impl Engine {
         self.mixer.lock().master = s.output_volume;
     }
 
-    /// Opens the chosen microphone and speakers, letting go of any open before.
+    /// Opens the chosen microphone and speakers, letting go of any open before. Should they go
+    /// away, they are opened again once they are back.
     pub fn reopen(&self) -> Result<(), String> {
         self.streams.lock().store(true, Ordering::SeqCst);
         self.open_streams(pick).or_else(|err| {
@@ -644,8 +730,9 @@ impl Engine {
         std::thread::Builder::new()
             .name("nook-audio".into())
             .spawn(move || {
-                let built = (|| -> Result<_, String> {
+                let build = |pick: fn(&cpal::Host, &str, bool) -> Option<cpal::Device>, lost: &Arc<AtomicBool>| -> Result<_, String> {
                     let host = cpal::default_host();
+                    let here = (is_here(&host, &settings.input, true), is_here(&host, &settings.output, false));
                     let input = pick(&host, &settings.input, true).ok_or("There is no microphone.")?;
                     let output = pick(&host, &settings.output, false).ok_or("There are no speakers or headphones.")?;
                     let in_cfg = input.default_input_config().map_err(|e| format!("The microphone would not open: {e}"))?;
@@ -675,7 +762,8 @@ impl Engine {
                     let mic_in = mic.clone();
                     let mixer_echo = mixer.clone();
                     let frames_in = frames_out.clone();
-                    let take = move |mono: &[f32]| {
+                    let mut hush = Hush::default();
+                    let mut take = move |mono: &[f32]| {
                         let mut mic = mic_in.lock();
                         let mut fresh = Vec::with_capacity(mono.len() * 2);
                         mic.resampler.run(mono, &mut fresh);
@@ -683,6 +771,7 @@ impl Engine {
                         while mic.raw.len() >= FRAME {
                             let mut frame: Vec<f32> = mic.raw.drain(..FRAME).collect();
                             let tone = TEST_TONE.load(Ordering::Relaxed);
+                            let heard = rms(&frame);
                             if tone {
                                 frame.iter_mut().enumerate().for_each(|(i, s)| *s = (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / RATE as f32).sin() * 0.3);
                             } else {
@@ -713,6 +802,11 @@ impl Engine {
                             }
                             let open = mic.always_open || mic.open_at.is_some_and(|at| at.elapsed() < GATE_HOLD);
                             let open = open && !mic.muted;
+                            if mic.muted {
+                                hush = Hush::default();
+                            } else if let Some(why) = hush.note(heard, level, open) {
+                                log::warn!("microphone: {why}");
+                            }
                             if open && level > TALK_LEVEL {
                                 mic.loud_at = Some(Instant::now());
                             }
@@ -745,7 +839,7 @@ impl Engine {
                                 let mono: Vec<f32> = data.chunks(in_channels).map(|c| c.iter().sum::<f32>() / in_channels as f32).collect();
                                 take(&mono);
                             },
-                            |e| log::warn!("microphone: {e}"),
+                            on_trouble("microphone", lost),
                             None,
                         ),
                         cpal::SampleFormat::I16 => input.build_input_stream::<i16, _, _>(
@@ -754,7 +848,7 @@ impl Engine {
                                 let mono: Vec<f32> = data.chunks(in_channels).map(|c| c.iter().map(|s| *s as f32 / 32768.0).sum::<f32>() / in_channels as f32).collect();
                                 take(&mono);
                             },
-                            |e| log::warn!("microphone: {e}"),
+                            on_trouble("microphone", lost),
                             None,
                         ),
                         other => return Err(format!("The microphone speaks a format Nook does not: {other:?}")),
@@ -805,7 +899,7 @@ impl Engine {
                                     frame.iter_mut().for_each(|x| *x = *s);
                                 }
                             },
-                            |e| log::warn!("speakers: {e}"),
+                            on_trouble("speakers", lost),
                             None,
                         ),
                         cpal::SampleFormat::I16 => output.build_output_stream::<i16, _, _>(
@@ -816,7 +910,7 @@ impl Engine {
                                     frame.iter_mut().for_each(|x| *x = (*s * 32767.0) as i16);
                                 }
                             },
-                            |e| log::warn!("speakers: {e}"),
+                            on_trouble("speakers", lost),
                             None,
                         ),
                         other => return Err(format!("The speakers speak a format Nook does not: {other:?}")),
@@ -824,20 +918,69 @@ impl Engine {
                     .map_err(|e| format!("The speakers would not open: {e}"))?;
                     in_stream.play().map_err(|e| format!("The microphone would not start: {e}"))?;
                     out_stream.play().map_err(|e| format!("The speakers would not start: {e}"))?;
-                    Ok((in_stream, out_stream))
-                })();
-                match built {
-                    Ok((in_stream, out_stream)) => {
+                    Ok((in_stream, out_stream, here))
+                };
+                let mut lost = Arc::new(AtomicBool::new(false));
+                let mut held = match build(pick, &lost) {
+                    Ok(streams) => {
                         let _ = ready_tx.send(Ok(()));
-                        while !stop_seen.load(Ordering::SeqCst) {
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                        drop(in_stream);
-                        drop(out_stream);
+                        streams
                     }
                     Err(err) => {
                         let _ = ready_tx.send(Err(err));
+                        return;
                     }
+                };
+                loop {
+                    let mut looked = Instant::now();
+                    loop {
+                        if stop_seen.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        #[cfg(test)]
+                        if LOSE.swap(false, Ordering::SeqCst) {
+                            lost.store(true, Ordering::SeqCst);
+                        }
+                        if lost.load(Ordering::SeqCst) {
+                            log::warn!("sound: a device went away. Opening the sound again.");
+                            break;
+                        }
+                        // Another device stands in for the one picked: back to that once it is here.
+                        let (input_here, output_here) = held.2;
+                        if !(input_here && output_here) && looked.elapsed() >= LOOK_EVERY {
+                            looked = Instant::now();
+                            let host = cpal::default_host();
+                            if (!input_here && is_here(&host, &settings.input, true)) || (!output_here && is_here(&host, &settings.output, false)) {
+                                log::info!("sound: the device picked is back.");
+                                break;
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    drop(held);
+                    {
+                        let mut mic = mic.lock();
+                        mic.level_db = QUIET_DB;
+                        mic.open_at = None;
+                        mic.loud_at = None;
+                    }
+                    let mut told = false;
+                    held = loop {
+                        // Windows takes a moment to settle after a device comes or goes.
+                        if !wait(&stop_seen, REOPEN_AFTER) {
+                            return;
+                        }
+                        lost = Arc::new(AtomicBool::new(false));
+                        match build(pick, &lost).or_else(|_| build(pick_straight, &lost)) {
+                            Ok(streams) => break streams,
+                            Err(err) if !told => {
+                                told = true;
+                                log::warn!("sound: {err} Trying until it opens.");
+                            }
+                            Err(_) => {}
+                        }
+                    };
+                    log::info!("sound: open again.");
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -966,6 +1109,59 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_lost_device_opens_the_sound_again() {
+        use cpal::ErrorKind::*;
+        assert!([DeviceNotAvailable, StreamInvalidated, BackendError].into_iter().all(ends_stream));
+        assert!(![Xrun, RealtimeDenied, DeviceChanged].into_iter().any(ends_stream));
+    }
+
+    #[test]
+    fn a_silent_mic_says_why_once() {
+        let run = |hush: &mut Hush, heard, cleaned, open| (0..Hush::SPAN).filter_map(|_| hush.note(heard, cleaned, open)).collect::<Vec<_>>();
+        let mut hush = Hush::default();
+        assert!(run(&mut hush, 0.0, 0.0, true)[0].contains("muted"));
+        assert!(run(&mut hush, 0.0, 0.0, true).is_empty());
+        assert!(run(&mut hush, 0.05, 0.05, true).is_empty());
+        assert!(run(&mut hush, 0.05, 0.0, false)[0].contains("cleaning"));
+        assert!(run(&mut hush, 0.05, 0.05, false)[0].contains("line"));
+        // A quiet room is no trouble.
+        assert!(run(&mut hush, 0.001, 0.0, false).is_empty());
+    }
+
+    /// Needs a real microphone and speakers: cargo test -- --ignored the_mic_comes_back
+    #[test]
+    #[ignore]
+    fn the_mic_comes_back() {
+        let engine = Engine::open().unwrap();
+        let mut frames = engine.frames();
+        let mut count = |time: Duration| {
+            std::thread::sleep(time);
+            let mut n = 0;
+            loop {
+                match frames.try_recv() {
+                    Ok(_) => n += 1,
+                    Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                    Err(_) => return n,
+                }
+            }
+        };
+        assert!(count(Duration::from_secs(1)) > 20, "the mic opens");
+        for _ in 0..3 {
+            LOSE.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            count(Duration::ZERO);
+            assert_eq!(count(Duration::from_millis(200)), 0, "the mic is let go");
+            std::thread::sleep(Duration::from_secs(2));
+            count(Duration::ZERO);
+            assert!(count(Duration::from_secs(1)) > 20, "the mic is back");
+        }
+        engine.streams.lock().store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        count(Duration::ZERO);
+        assert_eq!(count(Duration::from_secs(2)), 0, "it stays closed once stopped");
+    }
 
     #[test]
     fn cleaning_keeps_up_with_the_mic() {
